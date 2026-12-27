@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.3.0 */
+/* Video Remote - remote client v0.4.0 */
 (function () {
   'use strict';
   var L = window.VRLogic;
@@ -25,18 +25,14 @@
   });
 
   /* ---------- connect ---------- */
-  var channelId = null;
   try {
     var saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
     if (saved.code) $('codeInput').value = saved.code;
-    if (saved.channel && L.serviceById(saved.channel)) channelId = saved.channel;
   } catch (e) {}
 
   function savePrefs() {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({
-        code: L.normalizeCode($('codeInput').value), channel: channelId
-      }));
+      localStorage.setItem(STORE_KEY, JSON.stringify({ code: L.normalizeCode($('codeInput').value) }));
     } catch (e) {}
   }
 
@@ -60,7 +56,7 @@
   function connect() {
     var code = L.normalizeCode($('codeInput').value);
     if (!L.isValidCode(code)) { setConnectStatus('コードは6文字です'); return; }
-    localStorage.setItem(STORE_KEY, JSON.stringify({ code: code, channel: channelId }));
+    savePrefs();
     disconnect(true);
     setConnectStatus('接続中…', 'wait');
     peer = new Peer();
@@ -69,12 +65,11 @@
       conn.on('open', function () {
         setConnectStatus('接続済み', 'on');
         showRemote(true);
-        /* Restore the saved channel on (re)connect. */
-        if (channelId) conn.send({ type: 'command', command: 'setChannel', service: channelId });
       });
       conn.on('data', function (data) {
         if (!data) return;
         if (data.type === 'state') render(data);
+        else if (data.type === 'tabs') renderChannels(data.tabs || []);
         else if (data.type === 'ack') handleAck(data);
       });
       conn.on('close', function () { onConnLost(); });
@@ -113,9 +108,10 @@
   var ackTimer = null;
   var ACK_REASONS = {
     'no-video': '動画がありません', 'no-target': '対象タブがありません',
+    'no-tab': 'タブがありません',
     'send-failed': '送信に失敗しました', 'unknown-command': '不明なコマンドです',
     'no-candidate': '候補がありません', 'no-next': '次の動画がありません',
-    'bad-url': 'URLが不正です', 'bad-arg': '引数が不正です'
+    'bad-arg': '引数が不正です'
   };
 
   function showCmdStatus(text) {
@@ -128,10 +124,9 @@
   function handleAck(ack) {
     clearTimeout(ackTimer); ackTimer = null;
     if (ack.ok) { showCmdStatus(''); return; }
-    if (ack.reason === 'no-channel-tab') {
-      var svc = channelId ? L.serviceById(channelId) : null;
-      showCmdStatus((svc ? svc.name : '選択中サービス') + 'のタブが開かれていません');
-      return;
+    /* Entering selection mode failed: fall back to the normal UI. */
+    if ((ack.command === 'navStart' || ack.command === 'navMove') && ack.reason === 'no-candidate') {
+      setNavModeUI(false);
     }
     if (ack.reason === 'no-skip-button') { showCmdStatus('スキップできる広告ではありません'); return; }
     showCmdStatus('Mac側で実行できませんでした' + (ACK_REASONS[ack.reason] ? '（' + ACK_REASONS[ack.reason] + '）' : ''));
@@ -143,6 +138,50 @@
     clearTimeout(ackTimer);
     ackTimer = setTimeout(function () { showCmdStatus('Mac側に届きませんでした'); }, 2000);
   }
+
+  /* ---------- channels (open tabs, v0.4.0) ---------- */
+  function renderChannels(list) {
+    var ul = $('channelList');
+    ul.textContent = '';
+    $('channelEmpty').hidden = list.length > 0;
+    list.forEach(function (ch, i) {
+      var li = document.createElement('li');
+      li.className = 'channel' + (ch.active ? ' active' : '');
+      var num = document.createElement('span');
+      num.className = 'ch-num';
+      num.textContent = 'CH' + (i + 1);
+      li.appendChild(num);
+      if (ch.favIconUrl) {
+        var img = document.createElement('img');
+        img.className = 'ch-icon';
+        img.src = ch.favIconUrl;
+        img.alt = '';
+        img.addEventListener('error', function () { img.hidden = true; });
+        li.appendChild(img);
+      }
+      var wrap = document.createElement('div');
+      wrap.className = 'ch-texts';
+      var name = document.createElement('div');
+      name.className = 'ch-name';
+      name.textContent = ch.serviceName || '';
+      var title = document.createElement('div');
+      title.className = 'ch-title';
+      title.textContent = ch.title || '';
+      wrap.appendChild(name); wrap.appendChild(title);
+      li.appendChild(wrap);
+      if (ch.playing) {
+        var pl = document.createElement('span');
+        pl.className = 'ch-playing';
+        pl.textContent = '再生中';
+        li.appendChild(pl);
+      }
+      li.addEventListener('click', function () { send({ command: 'switchTab', tabId: ch.tabId }); });
+      ul.appendChild(li);
+    });
+  }
+
+  $('chPrevBtn').addEventListener('click', function () { send({ command: 'channelPrev' }); });
+  $('chNextBtn').addEventListener('click', function () { send({ command: 'channelNext' }); });
 
   /* ---------- render state ---------- */
   function render(data) {
@@ -171,34 +210,19 @@
     Array.prototype.forEach.call($('speedBtns').children, function (b) {
       b.classList.toggle('active', Math.abs(parseFloat(b.dataset.rate) - (s.playbackRate || 1)) < 0.01);
     });
-    renderCandidates(data.candidates || []);
+    if (data.tabs) renderChannels(data.tabs);
   }
 
-  function renderCandidates(list) {
-    var ul = $('candidateList');
-    ul.textContent = '';
-    $('candidateEmpty').hidden = list.length > 0;
-    list.forEach(function (c) {
-      var li = document.createElement('li');
-      var img = document.createElement('img'); img.src = c.thumb || ''; img.alt = '';
-      var wrap = document.createElement('div');
-      var t = document.createElement('div'); t.className = 'c-title'; t.textContent = c.title;
-      var d = document.createElement('div'); d.className = 'c-dur';
-      d.textContent = (c.kind === 'short' ? 'Shorts ' : '') + (c.durationText || '');
-      wrap.appendChild(t); wrap.appendChild(d);
-      li.appendChild(img); li.appendChild(wrap);
-      li.addEventListener('click', function () { send({ command: 'selectCandidate', id: c.id }); switchTab('Remote'); });
-      ul.appendChild(li);
-    });
-  }
-
-  /* ---------- controls ---------- */
-  /* Selection mode (v0.3.0): while ON, the cross keys move the highlight
-     on the Mac page instead of volume / seek. The Mac state (navActive)
-     is the source of truth; setNavModeUI also runs from render(). */
+  /* ---------- controls ----------
+     Volume is slider-only (v0.4.0). The cross keys:
+       normal mode: left/right = -/+10s, center = play/pause,
+                    up/down = enter selection mode (first press only
+                    enters; the highlight starts on the first sized
+                    candidate on the Mac side)
+       selection mode: all four = move, center = select. */
   var navMode = false;
   var crossLabels = {
-    volUpBtn: ['音量＋', '上へ'], volDownBtn: ['音量−', '下へ'],
+    upBtn: ['選択', '上へ'], downBtn: ['選択', '下へ'],
     backBtn: ['-10秒', '左へ'], fwdBtn: ['+10秒', '右へ']
   };
   function setNavModeUI(on) {
@@ -213,9 +237,14 @@
     });
   }
 
+  function enterNavMode() {
+    send({ command: 'navStart' });
+    setNavModeUI(true);
+  }
+
   $('navModeBtn').addEventListener('click', function () {
     if (navMode) { send({ command: 'navEnd' }); setNavModeUI(false); }
-    else { send({ command: 'navStart' }); setNavModeUI(true); }
+    else enterNavMode();
   });
   $('goBackBtn').addEventListener('click', function () { send({ command: 'goBack' }); });
   $('skipAdBtn').addEventListener('click', function () { send({ command: 'skipAd' }); });
@@ -232,22 +261,17 @@
     if (navMode) send({ command: 'navMove', dir: 'right' });
     else send({ command: 'seekBy', delta: 10 });
   });
+  $('upBtn').addEventListener('click', function () {
+    if (navMode) send({ command: 'navMove', dir: 'up' });
+    else enterNavMode();
+  });
+  $('downBtn').addEventListener('click', function () {
+    if (navMode) send({ command: 'navMove', dir: 'down' });
+    else enterNavMode();
+  });
   $('nextBtn').addEventListener('click', function () { send({ command: 'next' }); });
   $('muteBtn').addEventListener('click', function () { send({ command: 'toggleMute' }); });
   $('fsBtn').addEventListener('click', function () { send({ command: 'toggleFullscreen' }); });
-
-  function stepVolume(dir) {
-    var cur = state ? (state.volume || 0) : parseInt($('volSlider').value, 10) / 100;
-    send({ command: 'setVolume', volume: Math.round(L.clampVolume(cur + dir * 0.1) * 100) / 100 });
-  }
-  $('volUpBtn').addEventListener('click', function () {
-    if (navMode) send({ command: 'navMove', dir: 'up' });
-    else stepVolume(1);
-  });
-  $('volDownBtn').addEventListener('click', function () {
-    if (navMode) send({ command: 'navMove', dir: 'down' });
-    else stepVolume(-1);
-  });
 
   $('volSlider').addEventListener('input', function () {
     $('volVal').textContent = $('volSlider').value;
@@ -264,78 +288,6 @@
   $('speedBtns').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-rate]');
     if (b) send({ command: 'setRate', rate: parseFloat(b.dataset.rate) });
-  });
-
-  $('openUrlBtn').addEventListener('click', function () {
-    var url = $('urlInput').value.trim();
-    if (!url) return;
-    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-    if (L.isSafeOpenUrl(url)) { send({ command: 'openUrl', url: url }); switchTab('Remote'); }
-  });
-
-  /* ---------- service home buttons + channel selection (v0.3.0) ----------
-     Tapping a service selects it as the channel AND opens its home on the
-     Mac. Tapping the selected service again (or 指定なし) clears the
-     channel; while a channel is set, only that service's tabs respond. */
-  function setChannelUI() {
-    Array.prototype.forEach.call(document.querySelectorAll('.svc-btn'), function (b) {
-      b.classList.toggle('active', b.dataset.service === channelId);
-    });
-    $('noChannelBtn').classList.toggle('active', !channelId);
-    var svc = channelId ? L.serviceById(channelId) : null;
-    $('channelStatus').textContent = 'チャンネル: ' + (svc ? svc.name : '指定なし');
-  }
-
-  L.SERVICES.forEach(function (svc) {
-    var b = document.createElement('button');
-    b.className = 'svc-btn';
-    b.dataset.service = svc.id;
-    var img = document.createElement('img');
-    img.src = L.serviceFaviconUrl(svc);
-    img.alt = '';
-    img.loading = 'lazy';
-    img.addEventListener('error', function () { img.hidden = true; });
-    var name = document.createElement('span');
-    name.className = 'svc-name';
-    name.textContent = svc.name;
-    b.appendChild(img);
-    b.appendChild(name);
-    b.addEventListener('click', function () {
-      if (channelId === svc.id) {
-        channelId = null;
-        send({ command: 'setChannel', service: null });
-        setChannelUI(); savePrefs();
-        return;
-      }
-      channelId = svc.id;
-      send({ command: 'setChannel', service: svc.id });
-      send({ command: 'openUrl', url: svc.url });
-      setChannelUI(); savePrefs();
-      switchTab('Remote');
-    });
-    $('serviceGrid').appendChild(b);
-  });
-
-  $('noChannelBtn').addEventListener('click', function () {
-    if (!channelId) return;
-    channelId = null;
-    send({ command: 'setChannel', service: null });
-    setChannelUI(); savePrefs();
-  });
-  setChannelUI();
-
-  /* ---------- tabs ---------- */
-  function switchTab(name) {
-    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
-      t.classList.toggle('active', t.dataset.tab === name);
-    });
-    $('pageRemote').hidden = name !== 'Remote';
-    $('pageCandidates').hidden = name !== 'Candidates';
-    $('pageUrl').hidden = name !== 'Url';
-    $('pageServices').hidden = name !== 'Services';
-  }
-  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
-    t.addEventListener('click', function () { switchTab(t.dataset.tab); });
   });
 
   /* ---------- QR scan (in-app camera) ---------- */

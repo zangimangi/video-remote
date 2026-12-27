@@ -41,30 +41,105 @@
     return base;
   }
 
-  /* ---------- YouTube adapter ---------- */
-  function ytCandidates() {
-    var items = [], nodes;
-    var playlist = document.querySelectorAll('ytd-playlist-panel-video-renderer');
-    if (playlist.length) nodes = playlist;
-    else nodes = document.querySelectorAll('ytd-compact-video-renderer, ytd-video-renderer, ytd-rich-item-renderer');
-    Array.prototype.forEach.call(nodes, function (n) {
-      var a = n.querySelector('a#thumbnail, a.yt-simple-endpoint[href*="/watch"], a[href*="/shorts/"]');
-      if (!a) return;
-      var href = a.href || '';
-      var titleEl = n.querySelector('#video-title, h3, [id="video-title"]');
-      var title = (titleEl && (titleEl.textContent || titleEl.getAttribute('title')) || '').trim();
-      if (!title) return;
-      var img = n.querySelector('img');
-      var durEl = n.querySelector('ytd-thumbnail-overlay-time-status-renderer, .yt-badge-shape__text, span.ytd-thumbnail-overlay-time-status-renderer');
-      var isShort = href.indexOf('/shorts/') !== -1;
-      items.push({
-        id: href, title: title,
-        thumb: img ? (img.src || '') : '',
-        durationText: durEl ? durEl.textContent.trim() : '',
-        url: href, kind: isShort ? 'short' : 'video'
+  /* ---------- Unified video-item extraction (v0.4.0) ----------
+     One collector feeds BOTH the state candidate list and selection
+     mode, so the two can never disagree. (v0.3.0 had separate paths:
+     the nav path missed YouTube's lockup markup entirely, and dropped
+     every item whose rect was 0 -- e.g. inside a collapsed playlist
+     panel -- which produced bogus "no-candidate" NAKs on pages where
+     the candidate list was non-empty.)
+     Fallback chain (YouTube): playlist panel renderers -> compact /
+     video / rich renderers -> lockup view models -> any /watch?v=
+     or /shorts/ anchor. Generic: video-like anchors with an <img>.
+     Items are kept even when off-screen or inside a hidden container;
+     selection mode scrolls the highlighted item into view. */
+  function ytLinkIn(root) {
+    return root.querySelector(
+      'a#thumbnail, a.yt-simple-endpoint[href*="/watch"], a.yt-lockup-view-model__content-image,' +
+      ' a[href*="/watch?v="], a[href*="/shorts/"]');
+  }
+
+  function ytTitleIn(root, link) {
+    var el = root.querySelector('#video-title, .yt-lockup-metadata-view-model__title, h3, [id="video-title"]');
+    var t = el ? (el.textContent || el.getAttribute('title') || '').trim() : '';
+    if (!t && link) t = (link.getAttribute('title') || link.getAttribute('aria-label') || '').trim();
+    if (!t) {
+      var img = root.querySelector('img');
+      if (img) t = (img.alt || '').trim();
+    }
+    return t;
+  }
+
+  function ytItemFromNode(n) {
+    var a = ytLinkIn(n);
+    if (!a || !a.href) return null;
+    var img = n.querySelector('img');
+    var durEl = n.querySelector('ytd-thumbnail-overlay-time-status-renderer, .yt-badge-shape__text, span.ytd-thumbnail-overlay-time-status-renderer');
+    return {
+      el: n, link: a, url: a.href,
+      title: ytTitleIn(n, a),
+      thumb: img ? (img.src || '') : '',
+      durationText: durEl ? durEl.textContent.trim() : '',
+      kind: a.href.indexOf('/shorts/') !== -1 ? 'short' : 'video'
+    };
+  }
+
+  function collectVideoItems() {
+    var raw = [];
+    if (isYouTube()) {
+      Array.prototype.forEach.call(
+        document.querySelectorAll('ytd-playlist-panel-video-renderer'), function (n) {
+          var it = ytItemFromNode(n); if (it) raw.push(it);
+        });
+      Array.prototype.forEach.call(
+        document.querySelectorAll('ytd-compact-video-renderer, ytd-video-renderer, ytd-rich-item-renderer, yt-lockup-view-model'),
+        function (n) {
+          var it = ytItemFromNode(n); if (it) raw.push(it);
+        });
+      /* Anchor fallback: any watch/shorts link not captured above. */
+      Array.prototype.forEach.call(
+        document.querySelectorAll('a[href*="/watch?v="], a[href*="/shorts/"]'), function (a) {
+          if (!a.href) return;
+          var host = a.closest('ytd-playlist-panel-video-renderer, ytd-compact-video-renderer, ytd-video-renderer, ytd-rich-item-renderer, yt-lockup-view-model') || a;
+          raw.push({
+            el: host, link: a, url: a.href, title: ytTitleIn(host, a),
+            thumb: '', durationText: '',
+            kind: a.href.indexOf('/shorts/') !== -1 ? 'short' : 'video'
+          });
+        });
+    } else {
+      Array.prototype.forEach.call(document.querySelectorAll('a'), function (a) {
+        var img = a.querySelector('img');
+        if (!img || !a.href) return;
+        if (!L.isVideoLikeHref(a.href, location.hostname)) return;
+        var near = a.closest('article, li, div');
+        var title = (img.alt || a.getAttribute('aria-label') || a.title ||
+          (near ? (near.querySelector('h1,h2,h3,h4,p') || {}).textContent : '') || '').trim();
+        raw.push({
+          el: a, link: a, url: a.href, title: title.slice(0, 120),
+          thumb: img.src || '', durationText: '', kind: 'video'
+        });
       });
+    }
+    var seen = {}, out = [];
+    raw.forEach(function (it) {
+      if (!it.url || seen[it.url]) return;
+      seen[it.url] = true;
+      out.push(it);
     });
-    return L.dedupeCandidates(items, 20);
+    return out.slice(0, 40);
+  }
+
+  function getCandidates() {
+    try {
+      var items = collectVideoItems().map(function (it) {
+        return {
+          id: it.url, title: it.title || it.url, thumb: it.thumb || '',
+          durationText: it.durationText || '', url: it.url, kind: it.kind || 'video'
+        };
+      });
+      return L.dedupeCandidates(items, 20);
+    } catch (e) { return []; }
   }
 
   function ytPlaylistNext() {
@@ -118,21 +193,6 @@
   }
 
   /* ---------- Generic adapter ---------- */
-  function genericCandidates() {
-    var items = [];
-    Array.prototype.forEach.call(document.querySelectorAll('a'), function (a) {
-      var img = a.querySelector('img');
-      if (!img) return;
-      if (!L.isVideoLikeHref(a.href, location.hostname)) return;
-      var near = a.closest('article, li, div');
-      var title = (img.alt || a.getAttribute('aria-label') || a.title ||
-        (near ? (near.querySelector('h1,h2,h3,h4,p') || {}).textContent : '') || '').trim();
-      if (!title) return;
-      items.push({ id: a.href, title: title.slice(0, 120), thumb: img.src || '', durationText: '', url: a.href, kind: 'video' });
-    });
-    return L.dedupeCandidates(items, 20);
-  }
-
   function genericNext() {
     var els = Array.prototype.slice.call(document.querySelectorAll('button, a'));
     var desc = els.map(function (el) {
@@ -143,15 +203,12 @@
     return false;
   }
 
-  function getCandidates() {
-    try { return isYouTube() ? ytCandidates() : genericCandidates(); }
-    catch (e) { return []; }
-  }
-
-  /* ---------- Selection mode (spatial nav, v0.3.0) ----------
-     Same targets as the candidate adapters, but keeping the DOM elements:
+  /* ---------- Selection mode (spatial nav) ----------
+     Targets come from collectVideoItems() -- the same unified
+     extraction as the candidate list -- keeping the DOM elements:
      YouTube -> renderer elements (click their thumbnail link);
-     generic  -> the video <a> elements themselves. */
+     generic  -> the video <a> elements themselves. Items are NOT
+     filtered by visibility: the highlight scrolls them into view. */
   var navActive = false;
   var navItems = []; // {el, link, title}
   var navIndex = -1;
@@ -164,40 +221,6 @@
     st.textContent = '.' + NAV_HL_CLASS + '{outline:4px solid #ffd23f !important;outline-offset:2px;' +
       'box-shadow:0 0 0 6px rgba(255,210,63,.35),0 0 24px rgba(255,210,63,.55) !important;border-radius:6px !important;}';
     (document.head || document.documentElement).appendChild(st);
-  }
-
-  function collectNavItems() {
-    var items = [];
-    if (isYouTube()) {
-      var playlist = document.querySelectorAll('ytd-playlist-panel-video-renderer');
-      var nodes = playlist.length ? playlist
-        : document.querySelectorAll('ytd-compact-video-renderer, ytd-video-renderer, ytd-rich-item-renderer');
-      Array.prototype.forEach.call(nodes, function (n) {
-        var a = n.querySelector('a#thumbnail, a.yt-simple-endpoint[href*="/watch"], a[href*="/shorts/"]');
-        if (!a || !a.href) return;
-        var titleEl = n.querySelector('#video-title, h3, [id="video-title"]');
-        var title = (titleEl && (titleEl.textContent || titleEl.getAttribute('title')) || '').trim();
-        items.push({ el: n, link: a, title: title || a.href });
-      });
-    } else {
-      var seen = {};
-      Array.prototype.forEach.call(document.querySelectorAll('a'), function (a) {
-        var img = a.querySelector('img');
-        if (!img) return;
-        if (!L.isVideoLikeHref(a.href, location.hostname)) return;
-        if (!a.href || seen[a.href]) return;
-        var near = a.closest('article, li, div');
-        var title = (img.alt || a.getAttribute('aria-label') || a.title ||
-          (near ? (near.querySelector('h1,h2,h3,h4,p') || {}).textContent : '') || '').trim();
-        if (!title) return;
-        seen[a.href] = true;
-        items.push({ el: a, link: a, title: title.slice(0, 120) });
-      });
-    }
-    return items.filter(function (it) {
-      var r = it.el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    }).slice(0, 40);
   }
 
   function navClearHighlight() {
@@ -222,19 +245,29 @@
 
   function navStartInternal() {
     navEndInternal();
-    var items = collectNavItems();
+    var items = collectVideoItems().map(function (it) {
+      return { el: it.el, link: it.link, title: it.title || it.url };
+    });
     if (!items.length) return false;
     navItems = items;
     navActive = true;
+    /* Start on the first item that actually has a size (a hidden item,
+       e.g. in a collapsed panel, cannot show the highlight). */
     navIndex = 0;
+    for (var i = 0; i < navItems.length; i++) {
+      var r = navItems[i].el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) { navIndex = i; break; }
+    }
     navApplyHighlight();
     return true;
   }
 
   function sendState(force) {
-    var payload = { type: 'state', state: getState(), candidates: getCandidates() };
-    lastCandidates = payload.candidates;
-    var key = JSON.stringify([payload.state, payload.candidates.map(function (c) { return c.id; })]);
+    /* Candidates are internal now (selection mode + next fallback);
+       the phone no longer renders a candidate list (v0.4.0). */
+    lastCandidates = getCandidates();
+    var payload = { type: 'state', state: getState() };
+    var key = JSON.stringify(payload.state);
     var now = Date.now();
     if (!force && key === lastSent && now - (sendState._t || 0) < 1000) return;
     if (!force && now - (sendState._t || 0) < 250 && key === lastSent) return;
@@ -267,16 +300,6 @@
         else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
         result = ok();
         break;
-      case 'openUrl':
-        if (L.isSafeOpenUrl(msg.url)) { location.href = msg.url; result = ok(); }
-        else result = ng('bad-url');
-        break;
-      case 'selectCandidate': {
-        var c = lastCandidates.filter(function (x) { return x.id === msg.id; })[0];
-        if (c && L.isSafeOpenUrl(c.url)) { location.href = c.url; result = ok(); }
-        else result = ng('no-candidate');
-        break;
-      }
       case 'next': {
         var moved = isYouTube() ? ytNext() : (genericNext() || (lastCandidates.length && (location.href = lastCandidates[0].url)));
         result = moved ? ok() : ng('no-next');

@@ -239,6 +239,51 @@ test('findSkipIndex: en/ja skip hints', () => {
   assert.strictEqual(L.findSkipIndex([]), -1);
 });
 
+test('buildChannelList: service tabs + video tabs become channels, others excluded', () => {
+  const tabs = [
+    { id: 11, title: 'YT Video', url: 'https://www.youtube.com/watch?v=1', favIconUrl: 'yt.ico' },
+    { id: 12, title: 'NF', url: 'https://www.netflix.com/watch/2', favIconUrl: '' },
+    { id: 13, title: 'Plain', url: 'https://example.com/about', favIconUrl: '' },
+    { id: 14, title: 'Some video page', url: 'https://videos.example.net/play/9', favIconUrl: 'v.ico' },
+    { id: 15, title: 'Settings', url: 'chrome://settings', favIconUrl: '' }
+  ];
+  const states = {
+    11: { hasVideo: true, playing: true, title: 'YT Video' },
+    14: { hasVideo: true, playing: false, title: 'Some video page' }
+  };
+  const list = L.buildChannelList(tabs, states, 11);
+  assert.deepStrictEqual(list.map(c => c.tabId), [11, 12, 14]); // 13: no service/no video, 15: not http
+  assert.strictEqual(list[0].serviceId, 'youtube');
+  assert.strictEqual(list[0].serviceName, 'YouTube');
+  assert.strictEqual(list[0].active, true);
+  assert.strictEqual(list[0].playing, true);
+  assert.strictEqual(list[0].favIconUrl, 'yt.ico');
+  assert.strictEqual(list[1].serviceId, 'netflix'); // service tab qualifies without a state report
+  assert.strictEqual(list[1].active, false);
+  assert.strictEqual(list[1].playing, false);
+  assert.strictEqual(list[2].serviceId, null); // generic video tab: hostname as name
+  assert.strictEqual(list[2].serviceName, 'videos.example.net');
+  // target changes only the active flag
+  const list2 = L.buildChannelList(tabs, states, 12);
+  assert.deepStrictEqual(list2.map(c => c.active), [false, true, false]);
+  assert.deepStrictEqual(L.buildChannelList([], states, null), []);
+  assert.deepStrictEqual(L.buildChannelList(null, null, null), []);
+});
+
+test('nextChannelIndex: steps with wrap-around, unknown current starts at an end', () => {
+  const list = [{ tabId: 11 }, { tabId: 12 }, { tabId: 13 }];
+  assert.strictEqual(L.nextChannelIndex(list, 11, 1), 1);
+  assert.strictEqual(L.nextChannelIndex(list, 12, 1), 2);
+  assert.strictEqual(L.nextChannelIndex(list, 13, 1), 0); // wraps
+  assert.strictEqual(L.nextChannelIndex(list, 11, -1), 2); // wraps back
+  assert.strictEqual(L.nextChannelIndex(list, 12, -1), 0);
+  assert.strictEqual(L.nextChannelIndex(list, 99, 1), 0); // unknown -> first
+  assert.strictEqual(L.nextChannelIndex(list, 99, -1), 2); // unknown -> last
+  assert.strictEqual(L.nextChannelIndex(list, null, 1), 0);
+  assert.strictEqual(L.nextChannelIndex([], 11, 1), -1);
+  assert.strictEqual(L.nextChannelIndex([{ tabId: 5 }], 5, 1), 0); // single channel stays
+});
+
 // Mock-page check of content-script pure helpers against a fake DOM-ish link set
 test('generic candidate pipeline: href filter + dedupe (mock page data)', () => {
   const links = [

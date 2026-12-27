@@ -151,6 +151,81 @@ if (!pw) {
     await page.close();
   });
 
+  test('youtube lockup markup: nav finds candidates (regression: no-candidate bug)', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    let items = '';
+    for (let i = 1; i <= 4; i++) {
+      items += `<ytd-compact-video-renderer>
+        <yt-lockup-view-model>
+          <a class="yt-lockup-view-model__content-image" href="/watch?v=lk${i}"><img src="" alt=""></a>
+          <div class="yt-lockup-metadata-view-model">
+            <a class="yt-lockup-metadata-view-model__title-link" href="/watch?v=lk${i}">
+              <span class="yt-lockup-metadata-view-model__title">Lockup Video ${i}</span></a>
+          </div>
+        </yt-lockup-view-model>
+      </ytd-compact-video-renderer>`;
+    }
+    await loadContent(page, 'https://www.youtube.com/watch?v=mainA', `
+      <video></video><div id="related">${items}</div>
+      <script>
+        window.__clicks = [];
+        document.querySelectorAll('a').forEach(a => a.addEventListener('click', e => {
+          e.preventDefault(); window.__clicks.push(a.getAttribute('href'));
+        }));
+      </script>`);
+    let res = await cmd(page, { command: 'navStart' });
+    assert.strictEqual(res.ok, true, 'navStart must succeed on lockup markup');
+    await page.waitForFunction(() => {
+      const s = window.__states[window.__states.length - 1];
+      return s && s.payload && s.payload.state.navActive && s.payload.state.navTitle === 'Lockup Video 1';
+    }, null, { timeout: 5000 });
+    res = await cmd(page, { command: 'navMove', dir: 'down' });
+    assert.strictEqual(res.ok, true);
+    res = await cmd(page, { command: 'navSelect' });
+    assert.strictEqual(res.ok, true);
+    const clicks = await page.evaluate(() => window.__clicks);
+    assert.ok(clicks.some(h => h.includes('v=lk')), 'expected a lockup link click, got ' + JSON.stringify(clicks));
+    await page.close();
+  });
+
+  test('youtube collapsed playlist panel: nav uses related videos (regression)', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    let rel = '', pl = '';
+    for (let i = 1; i <= 3; i++) {
+      rel += `<ytd-compact-video-renderer>
+        <a id="thumbnail" href="/watch?v=rel${i}"><img src=""></a>
+        <span id="video-title">Related ${i}</span>
+      </ytd-compact-video-renderer>`;
+    }
+    for (let i = 1; i <= 2; i++) {
+      pl += `<ytd-playlist-panel-video-renderer>
+        <a id="thumbnail" href="/watch?v=pl${i}"><img src=""></a>
+        <span id="video-title">Playlist ${i}</span>
+      </ytd-playlist-panel-video-renderer>`;
+    }
+    await loadContent(page, 'https://www.youtube.com/watch?v=mainB&list=PLx', `
+      <video></video>
+      <div id="playlist" style="display:none">${pl}</div>
+      <div id="related">${rel}</div>
+      <script>
+        window.__clicks = [];
+        document.querySelectorAll('a').forEach(a => a.addEventListener('click', e => {
+          e.preventDefault(); window.__clicks.push(a.getAttribute('href'));
+        }));
+      </script>`);
+    const res = await cmd(page, { command: 'navStart' });
+    assert.strictEqual(res.ok, true, 'navStart must succeed despite the hidden playlist panel');
+    // the highlight starts on the first *sized* item: a related video, not a hidden playlist item
+    await page.waitForFunction(() => {
+      const s = window.__states[window.__states.length - 1];
+      return s && s.payload && s.payload.state.navActive && s.payload.state.navTitle === 'Related 1';
+    }, null, { timeout: 5000 });
+    const res2 = await cmd(page, { command: 'navSelect' });
+    assert.strictEqual(res2.ok, true);
+    assert.ok((await page.evaluate(() => window.__clicks)).includes('/watch?v=rel1'));
+    await page.close();
+  });
+
   test('nav/skip on a page without candidates or skip button -> NAK reasons', async (t) => {
     const page = await pageOrSkip(t); if (!page) return;
     await loadContent(page, 'https://example.com/plain', '<p>hello</p>');

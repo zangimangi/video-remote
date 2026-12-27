@@ -285,6 +285,49 @@
 
   var NAV_COMMANDS = ['navStart', 'navMove', 'navSelect', 'navEnd'];
 
+  /* ---- Channel list (v0.4.0): open tabs as channels ----
+     tabs: [{id, title, url, favIconUrl}] (chrome.tabs-shaped, plain data)
+     tabStates: {tabId: {hasVideo, playing, title}} from content reports.
+     A tab becomes a channel when its URL belongs to a known service
+     (SERVICES matchers) or its page has reported a <video>. Order follows
+     the input order (window / tab order). */
+  function buildChannelList(tabs, tabStates, targetTabId) {
+    var out = [];
+    (tabs || []).forEach(function (t) {
+      if (!t || t.id == null || !t.url || !/^https?:/.test(t.url)) return;
+      var svc = serviceForUrl(t.url);
+      var st = (tabStates || {})[t.id];
+      if (!svc && !(st && st.hasVideo)) return;
+      var host = '';
+      try { host = new URL(t.url).hostname; } catch (e) { host = ''; }
+      out.push({
+        tabId: t.id,
+        title: t.title || (st && st.title) || t.url,
+        url: t.url,
+        serviceId: svc ? svc.id : null,
+        serviceName: svc ? svc.name : host,
+        favIconUrl: t.favIconUrl || '',
+        active: t.id === targetTabId,
+        playing: !!(st && st.playing)
+      });
+    });
+    return out;
+  }
+
+  /* Index of the next/previous channel in the list, wrapping around.
+     When the current tab is not in the list, +1 starts at the first
+     channel and -1 at the last. -1 when the list is empty. */
+  function nextChannelIndex(list, currentTabId, dir) {
+    if (!list || !list.length) return -1;
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].tabId === currentTabId) { idx = i; break; }
+    }
+    if (idx < 0) return dir < 0 ? list.length - 1 : 0;
+    var n = list.length;
+    return (((idx + (dir < 0 ? -1 : 1)) % n) + n) % n;
+  }
+
   var api = {
     CODE_ALPHABET: CODE_ALPHABET, CODE_LENGTH: CODE_LENGTH, PEER_PREFIX: PEER_PREFIX,
     generateCode: generateCode, normalizeCode: normalizeCode, isValidCode: isValidCode,
@@ -299,7 +342,8 @@
     urlMatchesService: urlMatchesService, serviceForUrl: serviceForUrl,
     targetMatchesChannel: targetMatchesChannel,
     NAV_DIRECTIONS: NAV_DIRECTIONS, isNavDirection: isNavDirection,
-    navMoveIndex: navMoveIndex, NAV_COMMANDS: NAV_COMMANDS
+    navMoveIndex: navMoveIndex, NAV_COMMANDS: NAV_COMMANDS,
+    buildChannelList: buildChannelList, nextChannelIndex: nextChannelIndex
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

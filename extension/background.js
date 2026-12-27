@@ -1,24 +1,32 @@
 /* Video Remote - background service worker: code, offscreen host mgmt, relay,
-   target-tab selection and command ACK/NAK forwarding */
+   target-tab selection, channel (open tab) list + switching, ACK/NAK forwarding */
 'use strict';
 importScripts('lib/logic.js');
 var L = self.VRLogic;
 var target = null; // {tabId, hasVideo, playing, title, url, updatedAt} | null
 var creatingOffscreen = null;
 
-/* Channel selection (v0.3.0): when set, only tabs of that service are
-   targeted / relayed. Persisted in storage as 'vr-channel'. */
-var channelId = null;
-var channelLoaded = null;
-function loadChannel() {
-  if (!channelLoaded) {
-    channelLoaded = chrome.storage.local.get(['vr-channel']).then(function (r) {
-      var svc = r['vr-channel'] ? L.serviceById(r['vr-channel']) : null;
-      channelId = svc ? svc.id : null;
-      return channelId;
+/* Channels (v0.4.0): a "channel" is an open tab -- a known video
+   service's tab, or any tab whose page reported a <video>. The phone
+   lists them (CH1, CH2, ...) and switchTab pins one as the target.
+   The v0.3.0 fixed-service channel (setChannel) is gone. */
+var pinnedTabId = null; // storage 'vr-pinned-tab'
+var pinLoaded = null;
+var tabStates = {}; // tabId -> {hasVideo, playing, title, url}
+
+function loadPin() {
+  if (!pinLoaded) {
+    pinLoaded = chrome.storage.local.get(['vr-pinned-tab']).then(function (r) {
+      pinnedTabId = (r['vr-pinned-tab'] != null) ? r['vr-pinned-tab'] : null;
+      return pinnedTabId;
     });
   }
-  return channelLoaded;
+  return pinLoaded;
+}
+
+function persistPin() {
+  if (pinnedTabId == null) return chrome.storage.local.remove('vr-pinned-tab');
+  return chrome.storage.local.set({ 'vr-pinned-tab': pinnedTabId });
 }
 
 /* Tab window types are informational only: app-window tabs
@@ -57,7 +65,8 @@ function ensureOffscreen() {
 }
 
 function start() {
-  loadChannel();
+  loadPin();
+  chrome.storage.local.remove('vr-channel'); // legacy v0.3.0 channel selection
   ensureCode().then(function (code) {
     return ensureOffscreen().then(function () {
       chrome.runtime.sendMessage({ kind: 'vr-peer-init', peerId: L.peerIdForCode(code) }, function () { void chrome.runtime.lastError; });
@@ -75,21 +84,52 @@ function persistTarget() {
   });
 }
 
-/* Resolve the target tab: memory first, then the storage copy (SW restart),
+/* ---------- channel list ---------- */
+function buildChannels() {
+  return chrome.tabs.query({}).then(function (tabs) {
+    var plain = (tabs || []).map(function (t) {
+      return { id: t.id, title: t.title || '', url: t.url || '', favIconUrl: t.favIconUrl || '' };
+    });
+    return L.buildChannelList(plain, tabStates, target ? target.tabId : null);
+  }).catch(function () { return []; });
+}
+
+var tabsTimer = null;
+function broadcastTabs() {
+  if (tabsTimer) return;
+  tabsTimer = setTimeout(function () {
+    tabsTimer = null;
+    buildChannels().then(function (list) {
+      chrome.runtime.sendMessage({ kind: 'vr-to-peer', payload: { type: 'tabs', tabs: list } }, function () { void chrome.runtime.lastError; });
+    });
+  }, 250);
+}
+
+function relayState(payload) {
+  buildChannels().then(function (list) {
+    var out = { type: 'state', state: payload.state, tabs: list };
+    chrome.runtime.sendMessage({ kind: 'vr-to-peer', payload: out }, function () { void chrome.runtime.lastError; });
+  });
+}
+
+/* Resolve the target tab: a pinned tab (chosen via switchTab) wins;
+   otherwise memory first, then the storage copy (SW restart),
    verifying the tab still exists. Returns a tabId or null. */
 function resolveTargetTabId() {
+  if (pinnedTabId != null) {
+    return chrome.tabs.get(pinnedTabId).then(function () { return pinnedTabId; })
+      .catch(function () {
+        pinnedTabId = null;
+        return persistPin().then(function () { return resolveTargetTabId(); });
+      });
+  }
   if (target && target.tabId != null) {
-    if (channelId && !L.targetMatchesChannel(target, channelId)) {
-      target = null;
-      return persistTarget().then(function () { return resolveTargetTabId(); });
-    }
     return chrome.tabs.get(target.tabId).then(function () { return target.tabId; })
       .catch(function () { target = null; return persistTarget().then(function () { return null; }); });
   }
   return chrome.storage.local.get(['vr-target']).then(function (r) {
     var t = r['vr-target'];
     if (!t || t.tabId == null) return null;
-    if (channelId && !L.targetMatchesChannel(t, channelId)) return null;
     return chrome.tabs.get(t.tabId).then(function () {
       target = {
         tabId: t.tabId, hasVideo: true, playing: !!t.playing,
@@ -106,19 +146,42 @@ function sendAck(ack) {
   chrome.runtime.sendMessage({ kind: 'vr-to-peer', payload: ack }, function () { void chrome.runtime.lastError; });
 }
 
-function handleSetChannel(payload) {
-  var svc = payload.service ? L.serviceById(payload.service) : null;
-  channelId = svc ? svc.id : null;
-  channelLoaded = Promise.resolve(channelId);
-  var p = channelId
-    ? chrome.storage.local.set({ 'vr-channel': channelId })
-    : chrome.storage.local.remove('vr-channel');
-  p.then(function () {
-    if (target && !L.targetMatchesChannel(target, channelId)) {
-      target = null;
+/* switchTab / CH+- : bring the tab to the front and pin it as the
+   operation target until another channel is chosen or it closes. */
+function switchToTab(tabId, ackCommand) {
+  function nak(reason) {
+    sendAck({ type: 'ack', ok: false, command: ackCommand, reason: reason });
+  }
+  if (tabId == null) { nak('no-tab'); return; }
+  chrome.tabs.get(tabId).then(function (tab) {
+    return windowTypeFor(tab).then(function (wt) {
+      pinnedTabId = tabId;
+      persistPin();
+      var st = tabStates[tabId] || {};
+      target = {
+        tabId: tabId, hasVideo: !!st.hasVideo, playing: !!st.playing,
+        title: tab.title || st.title || '', url: tab.url || st.url || '',
+        updatedAt: Date.now(), windowType: wt, pinned: true
+      };
       persistTarget();
+      if (tab.windowId != null) {
+        chrome.windows.update(tab.windowId, { focused: true }).catch(function () {});
+      }
+      chrome.tabs.update(tabId, { active: true }).catch(function () {});
+      sendAck({ type: 'ack', ok: true, command: ackCommand, reason: '' });
+      broadcastTabs();
+    });
+  }).catch(function () { nak('no-tab'); });
+}
+
+function channelStep(dir, ackCommand) {
+  buildChannels().then(function (list) {
+    var idx = L.nextChannelIndex(list, target ? target.tabId : null, dir);
+    if (idx < 0) {
+      sendAck({ type: 'ack', ok: false, command: ackCommand, reason: 'no-tab' });
+      return;
     }
-    sendAck({ type: 'ack', ok: true, command: 'setChannel', reason: '' });
+    switchToTab(list[idx].tabId, ackCommand);
   });
 }
 
@@ -128,10 +191,6 @@ function handleSetChannel(payload) {
 function findAppWindowTab() {
   return chrome.tabs.query({ windowType: 'app' }).then(function (tabs) {
     var cands = (tabs || []).filter(function (t) { return t.url && /^https?:/.test(t.url); });
-    if (channelId) {
-      var svc = L.serviceById(channelId);
-      cands = cands.filter(function (t) { return L.urlMatchesService(t.url, svc); });
-    }
     cands.sort(function (a, b) { return (b.lastAccessed || 0) - (a.lastAccessed || 0); });
     return cands.length ? cands[0] : null;
   }).catch(function () { return null; });
@@ -140,8 +199,7 @@ function findAppWindowTab() {
 function forwardCommand(payload) {
   var cmdMsg = {
     kind: 'vr-command', command: payload.command, time: payload.time, delta: payload.delta,
-    volume: payload.volume, rate: payload.rate, url: payload.url, id: payload.id,
-    dir: payload.dir
+    volume: payload.volume, rate: payload.rate, dir: payload.dir
   };
   function nak(reason) {
     sendAck({ type: 'ack', ok: false, command: payload.command, reason: reason });
@@ -170,11 +228,11 @@ function forwardCommand(payload) {
       }).catch(function () { nak('send-failed'); });
     });
   }
-  loadChannel().then(function () {
+  loadPin().then(function () {
     resolveTargetTabId().then(function (tabId) {
       if (tabId != null) { deliver(tabId); return; }
       findAppWindowTab().then(function (tab) {
-        if (!tab) { nak(channelId ? 'no-channel-tab' : 'no-target'); return; }
+        if (!tab) { nak('no-target'); return; }
         target = {
           tabId: tab.id, hasVideo: true, playing: false,
           title: tab.title || '', url: tab.url || '', updatedAt: Date.now(), windowType: 'app'
@@ -190,31 +248,62 @@ chrome.runtime.onInstalled.addListener(start);
 chrome.runtime.onStartup.addListener(start);
 
 chrome.tabs.onRemoved.addListener(function (tabId) {
+  delete tabStates[tabId];
+  if (pinnedTabId === tabId) { pinnedTabId = null; persistPin(); }
   var cleared = L.clearTargetOnRemoved(target, tabId);
   if (cleared !== target) { target = cleared; persistTarget(); }
+  broadcastTabs();
 });
+chrome.tabs.onCreated.addListener(broadcastTabs);
+chrome.tabs.onUpdated.addListener(broadcastTabs);
+chrome.tabs.onActivated.addListener(broadcastTabs);
 
 chrome.runtime.onMessage.addListener(function (msg, sender) {
   if (!msg) return;
   if (msg.kind === 'vr-state' && sender.tab) {
-    loadChannel();
+    loadPin();
     var tab = sender.tab;
+    var st = msg.payload.state || {};
+    tabStates[tab.id] = {
+      hasVideo: !!st.hasVideo, playing: !!st.playing,
+      title: st.title || '', url: st.url || tab.url || ''
+    };
     windowTypeFor(tab).then(function (wt) {
+      if (pinnedTabId != null) {
+        /* Pinned channel: only the pinned tab drives the target and
+           the relayed state; other tabs just refresh the list. */
+        if (tab.id === pinnedTabId) {
+          target = {
+            tabId: tab.id, hasVideo: !!st.hasVideo, playing: !!st.playing,
+            title: st.title || '', url: st.url || '', updatedAt: Date.now(),
+            windowType: wt, pinned: true
+          };
+          relayState(msg.payload);
+        } else {
+          broadcastTabs();
+        }
+        return;
+      }
       var prevTabId = target ? target.tabId : null;
       var prevInfo = target ? (target.title + '|' + target.url + '|' + target.playing) : '';
-      target = L.selectTarget(target, { tabId: tab.id, state: msg.payload.state, windowType: wt }, Date.now(), channelId);
+      target = L.selectTarget(target, { tabId: tab.id, state: st, windowType: wt }, Date.now());
       if ((target && (target.tabId !== prevTabId ||
           (target.title + '|' + target.url + '|' + target.playing) !== prevInfo)) ||
           (!target && prevTabId != null)) {
         persistTarget();
       }
       if (L.shouldRelayState(target, tab.id)) {
-        chrome.runtime.sendMessage({ kind: 'vr-to-peer', payload: msg.payload }, function () { void chrome.runtime.lastError; });
+        relayState(msg.payload);
+      } else {
+        broadcastTabs();
       }
     });
   }
   if (msg.kind === 'vr-from-peer' && msg.payload && msg.payload.type === 'command') {
-    if (msg.payload.command === 'setChannel') handleSetChannel(msg.payload);
+    var cmd = msg.payload.command;
+    if (cmd === 'switchTab') switchToTab(msg.payload.tabId, 'switchTab');
+    else if (cmd === 'channelNext') channelStep(1, 'channelNext');
+    else if (cmd === 'channelPrev') channelStep(-1, 'channelPrev');
     else forwardCommand(msg.payload);
   }
   if (msg.kind === 'vr-status') {
