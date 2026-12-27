@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.2.0 */
+/* Video Remote - remote client v0.3.0 */
 (function () {
   'use strict';
   var L = window.VRLogic;
@@ -25,10 +25,20 @@
   });
 
   /* ---------- connect ---------- */
+  var channelId = null;
   try {
     var saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
     if (saved.code) $('codeInput').value = saved.code;
+    if (saved.channel && L.serviceById(saved.channel)) channelId = saved.channel;
   } catch (e) {}
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        code: L.normalizeCode($('codeInput').value), channel: channelId
+      }));
+    } catch (e) {}
+  }
 
   /* QR / shared link: ?c=CODE (or ?code=CODE) pre-fills the code and
      auto-connects below; the parameter is then removed from history. */
@@ -50,7 +60,7 @@
   function connect() {
     var code = L.normalizeCode($('codeInput').value);
     if (!L.isValidCode(code)) { setConnectStatus('コードは6文字です'); return; }
-    localStorage.setItem(STORE_KEY, JSON.stringify({ code: code }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ code: code, channel: channelId }));
     disconnect(true);
     setConnectStatus('接続中…', 'wait');
     peer = new Peer();
@@ -59,6 +69,8 @@
       conn.on('open', function () {
         setConnectStatus('接続済み', 'on');
         showRemote(true);
+        /* Restore the saved channel on (re)connect. */
+        if (channelId) conn.send({ type: 'command', command: 'setChannel', service: channelId });
       });
       conn.on('data', function (data) {
         if (!data) return;
@@ -115,8 +127,14 @@
 
   function handleAck(ack) {
     clearTimeout(ackTimer); ackTimer = null;
-    if (ack.ok) showCmdStatus('');
-    else showCmdStatus('Mac側で実行できませんでした' + (ACK_REASONS[ack.reason] ? '（' + ACK_REASONS[ack.reason] + '）' : ''));
+    if (ack.ok) { showCmdStatus(''); return; }
+    if (ack.reason === 'no-channel-tab') {
+      var svc = channelId ? L.serviceById(channelId) : null;
+      showCmdStatus((svc ? svc.name : '選択中サービス') + 'のタブが開かれていません');
+      return;
+    }
+    if (ack.reason === 'no-skip-button') { showCmdStatus('スキップできる広告ではありません'); return; }
+    showCmdStatus('Mac側で実行できませんでした' + (ACK_REASONS[ack.reason] ? '（' + ACK_REASONS[ack.reason] + '）' : ''));
   }
 
   function send(obj) {
@@ -147,6 +165,9 @@
     }
     $('muteLabel').textContent = s.muted ? '消音中' : '消音';
     $('muteX').hidden = !s.muted;
+    if (typeof s.navActive === 'boolean') setNavModeUI(s.navActive);
+    if (s.navActive) $('lcdState').textContent = '選択中: ' + (s.navTitle || '');
+    $('skipAdBtn').hidden = !s.adSkippable;
     Array.prototype.forEach.call($('speedBtns').children, function (b) {
       b.classList.toggle('active', Math.abs(parseFloat(b.dataset.rate) - (s.playbackRate || 1)) < 0.01);
     });
@@ -172,9 +193,45 @@
   }
 
   /* ---------- controls ---------- */
-  $('toggleBtn').addEventListener('click', function () { send({ command: 'toggle' }); });
-  $('backBtn').addEventListener('click', function () { send({ command: 'seekBy', delta: -10 }); });
-  $('fwdBtn').addEventListener('click', function () { send({ command: 'seekBy', delta: 10 }); });
+  /* Selection mode (v0.3.0): while ON, the cross keys move the highlight
+     on the Mac page instead of volume / seek. The Mac state (navActive)
+     is the source of truth; setNavModeUI also runs from render(). */
+  var navMode = false;
+  var crossLabels = {
+    volUpBtn: ['音量＋', '上へ'], volDownBtn: ['音量−', '下へ'],
+    backBtn: ['-10秒', '左へ'], fwdBtn: ['+10秒', '右へ']
+  };
+  function setNavModeUI(on) {
+    navMode = !!on;
+    $('navModeBtn').classList.toggle('active', navMode);
+    $('navModeBtn').setAttribute('aria-pressed', navMode ? 'true' : 'false');
+    $('navModeLabel').textContent = navMode ? '選択中…' : '選択モード';
+    document.querySelector('.cross').classList.toggle('nav-mode', navMode);
+    Object.keys(crossLabels).forEach(function (id) {
+      var span = document.querySelector('#' + id + ' span');
+      if (span) span.textContent = crossLabels[id][navMode ? 1 : 0];
+    });
+  }
+
+  $('navModeBtn').addEventListener('click', function () {
+    if (navMode) { send({ command: 'navEnd' }); setNavModeUI(false); }
+    else { send({ command: 'navStart' }); setNavModeUI(true); }
+  });
+  $('goBackBtn').addEventListener('click', function () { send({ command: 'goBack' }); });
+  $('skipAdBtn').addEventListener('click', function () { send({ command: 'skipAd' }); });
+
+  $('toggleBtn').addEventListener('click', function () {
+    if (navMode) send({ command: 'navSelect' });
+    else send({ command: 'toggle' });
+  });
+  $('backBtn').addEventListener('click', function () {
+    if (navMode) send({ command: 'navMove', dir: 'left' });
+    else send({ command: 'seekBy', delta: -10 });
+  });
+  $('fwdBtn').addEventListener('click', function () {
+    if (navMode) send({ command: 'navMove', dir: 'right' });
+    else send({ command: 'seekBy', delta: 10 });
+  });
   $('nextBtn').addEventListener('click', function () { send({ command: 'next' }); });
   $('muteBtn').addEventListener('click', function () { send({ command: 'toggleMute' }); });
   $('fsBtn').addEventListener('click', function () { send({ command: 'toggleFullscreen' }); });
@@ -183,8 +240,14 @@
     var cur = state ? (state.volume || 0) : parseInt($('volSlider').value, 10) / 100;
     send({ command: 'setVolume', volume: Math.round(L.clampVolume(cur + dir * 0.1) * 100) / 100 });
   }
-  $('volUpBtn').addEventListener('click', function () { stepVolume(1); });
-  $('volDownBtn').addEventListener('click', function () { stepVolume(-1); });
+  $('volUpBtn').addEventListener('click', function () {
+    if (navMode) send({ command: 'navMove', dir: 'up' });
+    else stepVolume(1);
+  });
+  $('volDownBtn').addEventListener('click', function () {
+    if (navMode) send({ command: 'navMove', dir: 'down' });
+    else stepVolume(-1);
+  });
 
   $('volSlider').addEventListener('input', function () {
     $('volVal').textContent = $('volSlider').value;
@@ -210,6 +273,57 @@
     if (L.isSafeOpenUrl(url)) { send({ command: 'openUrl', url: url }); switchTab('Remote'); }
   });
 
+  /* ---------- service home buttons + channel selection (v0.3.0) ----------
+     Tapping a service selects it as the channel AND opens its home on the
+     Mac. Tapping the selected service again (or 指定なし) clears the
+     channel; while a channel is set, only that service's tabs respond. */
+  function setChannelUI() {
+    Array.prototype.forEach.call(document.querySelectorAll('.svc-btn'), function (b) {
+      b.classList.toggle('active', b.dataset.service === channelId);
+    });
+    $('noChannelBtn').classList.toggle('active', !channelId);
+    var svc = channelId ? L.serviceById(channelId) : null;
+    $('channelStatus').textContent = 'チャンネル: ' + (svc ? svc.name : '指定なし');
+  }
+
+  L.SERVICES.forEach(function (svc) {
+    var b = document.createElement('button');
+    b.className = 'svc-btn';
+    b.dataset.service = svc.id;
+    var img = document.createElement('img');
+    img.src = L.serviceFaviconUrl(svc);
+    img.alt = '';
+    img.loading = 'lazy';
+    img.addEventListener('error', function () { img.hidden = true; });
+    var name = document.createElement('span');
+    name.className = 'svc-name';
+    name.textContent = svc.name;
+    b.appendChild(img);
+    b.appendChild(name);
+    b.addEventListener('click', function () {
+      if (channelId === svc.id) {
+        channelId = null;
+        send({ command: 'setChannel', service: null });
+        setChannelUI(); savePrefs();
+        return;
+      }
+      channelId = svc.id;
+      send({ command: 'setChannel', service: svc.id });
+      send({ command: 'openUrl', url: svc.url });
+      setChannelUI(); savePrefs();
+      switchTab('Remote');
+    });
+    $('serviceGrid').appendChild(b);
+  });
+
+  $('noChannelBtn').addEventListener('click', function () {
+    if (!channelId) return;
+    channelId = null;
+    send({ command: 'setChannel', service: null });
+    setChannelUI(); savePrefs();
+  });
+  setChannelUI();
+
   /* ---------- tabs ---------- */
   function switchTab(name) {
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
@@ -218,6 +332,7 @@
     $('pageRemote').hidden = name !== 'Remote';
     $('pageCandidates').hidden = name !== 'Candidates';
     $('pageUrl').hidden = name !== 'Url';
+    $('pageServices').hidden = name !== 'Services';
   }
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
     t.addEventListener('click', function () { switchTab(t.dataset.tab); });

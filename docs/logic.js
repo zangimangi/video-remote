@@ -66,6 +66,20 @@
     return -1;
   }
 
+  var SKIP_HINTS = ['skip ad', 'skip ads', '広告をスキップ', 'スキップ', 'skip'];
+
+  /* descriptors: [{ariaLabel, title, text}] -> index or -1 (ad skip button) */
+  function findSkipIndex(descriptors) {
+    for (var i = 0; i < (descriptors || []).length; i++) {
+      var d = descriptors[i] || {};
+      var hay = ((d.ariaLabel || '') + ' ' + (d.title || '') + ' ' + (d.text || '')).toLowerCase();
+      for (var j = 0; j < SKIP_HINTS.length; j++) {
+        if (hay.indexOf(SKIP_HINTS[j].toLowerCase()) !== -1) return i;
+      }
+    }
+    return -1;
+  }
+
   function formatTime(sec) {
     if (!isFinite(sec) || sec == null || sec < 0) sec = 0;
     sec = Math.floor(sec);
@@ -125,14 +139,24 @@
      incoming: {tabId, state:{hasVideo, playing, title, url}}
      A tab without a video never becomes / steals the target. A playing tab
      beats a paused one; among equals the latest reporter wins. */
-  function selectTarget(current, incoming, now) {
+  function selectTarget(current, incoming, now, channelId) {
     if (!incoming || incoming.tabId == null || !incoming.state) return current || null;
     var st = incoming.state;
     if (!st.hasVideo) return current || null;
     var desc = {
       tabId: incoming.tabId, hasVideo: true, playing: !!st.playing,
-      title: st.title || '', url: st.url || '', updatedAt: now || 0
+      title: st.title || '', url: st.url || '', updatedAt: now || 0,
+      windowType: incoming.windowType || (current && current.tabId === incoming.tabId ? current.windowType : 'normal')
     };
+    /* Channel filter (v0.3.0): with a channel selected, only tabs of that
+       service may become / stay the target. App-window tabs (windowType
+       'app') are treated exactly like normal tabs. */
+    if (channelId) {
+      if (!targetMatchesChannel(desc, channelId)) {
+        return (current && targetMatchesChannel(current, channelId)) ? current : null;
+      }
+      if (current && !targetMatchesChannel(current, channelId)) current = null;
+    }
     if (!current || !current.hasVideo) return desc;
     if (current.tabId === incoming.tabId) return desc;
     if (current.playing && !desc.playing) return current;
@@ -157,16 +181,125 @@
     } catch (e) { return false; }
   }
 
+  /* ---- Services (v0.3.0): home buttons + channel selection ----
+     domain is used for the favicon lookup; url is the service top page.
+     matchers: [{host, path?}] — host matches the hostname itself or any
+     subdomain of it; path (optional) must be a pathname prefix. Prime Video
+     also lives under amazon.co.jp / amazon.com /gp/video. */
+  var SERVICES = [
+    { id: 'youtube', name: 'YouTube', domain: 'youtube.com', url: 'https://www.youtube.com/', matchers: [{ host: 'youtube.com' }] },
+    { id: 'netflix', name: 'Netflix', domain: 'netflix.com', url: 'https://www.netflix.com/', matchers: [{ host: 'netflix.com' }] },
+    { id: 'primevideo', name: 'Prime Video', domain: 'primevideo.com', url: 'https://www.primevideo.com/', matchers: [{ host: 'primevideo.com' }, { host: 'amazon.co.jp', path: '/gp/video' }, { host: 'amazon.com', path: '/gp/video' }] },
+    { id: 'disneyplus', name: 'Disney+', domain: 'disneyplus.com', url: 'https://www.disneyplus.com/', matchers: [{ host: 'disneyplus.com' }] },
+    { id: 'unext', name: 'U-NEXT', domain: 'video.unext.jp', url: 'https://video.unext.jp/', matchers: [{ host: 'video.unext.jp' }] },
+    { id: 'abema', name: 'ABEMA', domain: 'abema.tv', url: 'https://abema.tv/', matchers: [{ host: 'abema.tv' }] },
+    { id: 'tver', name: 'TVer', domain: 'tver.jp', url: 'https://tver.jp/', matchers: [{ host: 'tver.jp' }] },
+    { id: 'hulu', name: 'Hulu', domain: 'hulu.jp', url: 'https://www.hulu.jp/', matchers: [{ host: 'hulu.jp' }] }
+  ];
+
+  function serviceById(id) {
+    for (var i = 0; i < SERVICES.length; i++) {
+      if (SERVICES[i].id === id) return SERVICES[i];
+    }
+    return null;
+  }
+
+  function serviceFaviconUrl(service) {
+    if (!service || !service.domain) return '';
+    return 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(service.domain) + '&sz=128';
+  }
+
+  function hostMatches(hostname, host) {
+    return hostname === host || hostname.slice(-(host.length + 1)) === '.' + host;
+  }
+
+  function urlMatchesService(url, service) {
+    if (!url || !service || !service.matchers) return false;
+    var u;
+    try { u = new URL(String(url)); } catch (e) { return false; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    for (var i = 0; i < service.matchers.length; i++) {
+      var m = service.matchers[i];
+      if (!hostMatches(u.hostname, m.host)) continue;
+      if (m.path && u.pathname.indexOf(m.path) !== 0) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function serviceForUrl(url) {
+    for (var i = 0; i < SERVICES.length; i++) {
+      if (urlMatchesService(url, SERVICES[i])) return SERVICES[i];
+    }
+    return null;
+  }
+
+  /* A target descriptor matches the channel when no channel is set, or
+     when its URL belongs to the channel's service. */
+  function targetMatchesChannel(desc, channelId) {
+    if (!channelId) return true;
+    var svc = serviceById(channelId);
+    if (!svc) return true;
+    return !!desc && urlMatchesService(desc.url, svc);
+  }
+
+  /* ---- Spatial navigation for selection mode (v0.3.0) ----
+     rects: [{left, top, width, height} ...] (getBoundingClientRect-shaped)
+     or [{cx, cy} ...]. Returns the index of the nearest candidate in the
+     given direction from `current`, or -1 when there is none. With no valid
+     current position, returns the first candidate (0). Direction is judged
+     by center distance: primary-axis distance + 2x cross-axis distance. */
+  var NAV_DIRECTIONS = ['up', 'down', 'left', 'right'];
+
+  function isNavDirection(dir) { return NAV_DIRECTIONS.indexOf(dir) >= 0; }
+
+  function rectCenter(r) {
+    if (!r) return { x: 0, y: 0 };
+    if (typeof r.cx === 'number' && typeof r.cy === 'number') return { x: r.cx, y: r.cy };
+    return {
+      x: (r.left || 0) + (r.width || 0) / 2,
+      y: (r.top || 0) + (r.height || 0) / 2
+    };
+  }
+
+  function navMoveIndex(rects, current, dir) {
+    if (!rects || !rects.length || !isNavDirection(dir)) return -1;
+    if (current == null || current < 0 || current >= rects.length) return 0;
+    var c = rectCenter(rects[current]);
+    var best = -1, bestScore = Infinity;
+    for (var i = 0; i < rects.length; i++) {
+      if (i === current) continue;
+      var o = rectCenter(rects[i]);
+      var dx = o.x - c.x, dy = o.y - c.y;
+      var primary, cross;
+      if (dir === 'right') { primary = dx; cross = Math.abs(dy); }
+      else if (dir === 'left') { primary = -dx; cross = Math.abs(dy); }
+      else if (dir === 'down') { primary = dy; cross = Math.abs(dx); }
+      else { primary = -dy; cross = Math.abs(dx); } // up
+      if (primary <= 0) continue;
+      var score = primary + cross * 2;
+      if (score < bestScore) { bestScore = score; best = i; }
+    }
+    return best;
+  }
+
+  var NAV_COMMANDS = ['navStart', 'navMove', 'navSelect', 'navEnd'];
+
   var api = {
     CODE_ALPHABET: CODE_ALPHABET, CODE_LENGTH: CODE_LENGTH, PEER_PREFIX: PEER_PREFIX,
     generateCode: generateCode, normalizeCode: normalizeCode, isValidCode: isValidCode,
     peerIdForCode: peerIdForCode, isVideoLikeHref: isVideoLikeHref,
-    dedupeCandidates: dedupeCandidates, findNextIndex: findNextIndex,
+    dedupeCandidates: dedupeCandidates, findNextIndex: findNextIndex, findSkipIndex: findSkipIndex,
     formatTime: formatTime, clampVolume: clampVolume, isSafeOpenUrl: isSafeOpenUrl,
     REMOTE_ORIGIN: REMOTE_ORIGIN, connectUrlForCode: connectUrlForCode,
     codeFromUrl: codeFromUrl, extractCodeFromText: extractCodeFromText,
     selectTarget: selectTarget, clearTargetOnRemoved: clearTargetOnRemoved,
-    shouldRelayState: shouldRelayState
+    shouldRelayState: shouldRelayState,
+    SERVICES: SERVICES, serviceById: serviceById, serviceFaviconUrl: serviceFaviconUrl,
+    urlMatchesService: urlMatchesService, serviceForUrl: serviceForUrl,
+    targetMatchesChannel: targetMatchesChannel,
+    NAV_DIRECTIONS: NAV_DIRECTIONS, isNavDirection: isNavDirection,
+    navMoveIndex: navMoveIndex, NAV_COMMANDS: NAV_COMMANDS
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

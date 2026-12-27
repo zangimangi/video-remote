@@ -123,6 +123,122 @@ test('clearTargetOnRemoved / shouldRelayState', () => {
   assert.ok(!L.shouldRelayState(null, 5));
 });
 
+test('SERVICES: 8 entries, unique ids, safe urls, favicon by domain', () => {
+  assert.strictEqual(L.SERVICES.length, 8);
+  const ids = L.SERVICES.map(s => s.id);
+  assert.deepStrictEqual(ids, ['youtube', 'netflix', 'primevideo', 'disneyplus', 'unext', 'abema', 'tver', 'hulu']);
+  assert.strictEqual(new Set(ids).size, 8);
+  for (const s of L.SERVICES) {
+    assert.ok(L.isSafeOpenUrl(s.url), s.id);
+    assert.strictEqual(L.serviceById(s.id), s);
+    assert.strictEqual(L.serviceFaviconUrl(s),
+      'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(s.domain) + '&sz=128');
+  }
+  assert.strictEqual(L.serviceById('nope'), null);
+  assert.strictEqual(L.serviceFaviconUrl(null), '');
+});
+
+test('urlMatchesService / serviceForUrl: domain patterns per service', () => {
+  const yt = L.serviceById('youtube'), nf = L.serviceById('netflix'), pv = L.serviceById('primevideo');
+  assert.ok(L.urlMatchesService('https://www.youtube.com/watch?v=1', yt));
+  assert.ok(L.urlMatchesService('https://m.youtube.com/', yt));
+  assert.ok(!L.urlMatchesService('https://www.netflix.com/watch/1', yt));
+  assert.ok(L.urlMatchesService('https://www.netflix.com/watch/1', nf));
+  assert.ok(!L.urlMatchesService('https://notnetflix.com/', nf));
+  assert.ok(!L.urlMatchesService('javascript:alert(1)', yt));
+  assert.ok(!L.urlMatchesService('', yt));
+  // Prime Video: primevideo.com and amazon /gp/video only
+  assert.ok(L.urlMatchesService('https://www.primevideo.com/detail/x', pv));
+  assert.ok(L.urlMatchesService('https://www.amazon.co.jp/gp/video/detail/B00X', pv));
+  assert.ok(L.urlMatchesService('https://www.amazon.com/gp/video/detail/B00X', pv));
+  assert.ok(!L.urlMatchesService('https://www.amazon.co.jp/dp/B00X', pv));
+  assert.ok(!L.urlMatchesService('https://www.amazon.co.jp/', pv));
+  // U-NEXT is the video subdomain only
+  const un = L.serviceById('unext');
+  assert.ok(L.urlMatchesService('https://video.unext.jp/playlist/x', un));
+  assert.ok(!L.urlMatchesService('https://www.unext.jp/', un));
+  // serviceForUrl resolves the first matching service
+  assert.strictEqual(L.serviceForUrl('https://tver.jp/episodes/1').id, 'tver');
+  assert.strictEqual(L.serviceForUrl('https://www.hulu.jp/watch/x').id, 'hulu');
+  assert.strictEqual(L.serviceForUrl('https://abema.tv/video/x').id, 'abema');
+  assert.strictEqual(L.serviceForUrl('https://www.disneyplus.com/play/x').id, 'disneyplus');
+  assert.strictEqual(L.serviceForUrl('https://example.com/'), null);
+});
+
+test('selectTarget with channel: only the channel service can become / stay target', () => {
+  const ytState = { tabId: 1, state: { hasVideo: true, playing: true, title: 'yt', url: 'https://www.youtube.com/watch?v=1' } };
+  const nfState = { tabId: 2, state: { hasVideo: true, playing: false, title: 'nf', url: 'https://www.netflix.com/watch/2' } };
+  // non-matching tab never becomes the target while a channel is set
+  assert.strictEqual(L.selectTarget(null, ytState, 10, 'netflix'), null);
+  // matching tab becomes the target
+  const t = L.selectTarget(null, nfState, 20, 'netflix');
+  assert.strictEqual(t.tabId, 2);
+  // non-matching reporter does not steal from the channel target
+  assert.strictEqual(L.selectTarget(t, ytState, 30, 'netflix'), t);
+  // a stale target from another service is dropped / replaced
+  const stale = { tabId: 1, hasVideo: true, playing: true, title: 'yt', url: 'https://www.youtube.com/watch?v=1', updatedAt: 5 };
+  assert.strictEqual(L.selectTarget(stale, ytState, 40, 'netflix'), null);
+  assert.strictEqual(L.selectTarget(stale, nfState, 50, 'netflix').tabId, 2);
+  // no channel -> previous behavior
+  assert.strictEqual(L.selectTarget(null, ytState, 60).tabId, 1);
+  assert.ok(L.targetMatchesChannel(stale, null));
+  assert.ok(L.targetMatchesChannel(stale, 'youtube'));
+  assert.ok(!L.targetMatchesChannel(stale, 'netflix'));
+  assert.ok(!L.targetMatchesChannel(null, 'netflix'));
+});
+
+test('selectTarget: app-window tabs are treated like normal tabs', () => {
+  const appInc = { tabId: 9, windowType: 'app', state: { hasVideo: true, playing: true, title: 'app', url: 'https://www.youtube.com/watch?v=9' } };
+  const t = L.selectTarget(null, appInc, 100);
+  assert.strictEqual(t.tabId, 9);
+  assert.strictEqual(t.windowType, 'app');
+  // a paused normal tab does not steal from the playing app-window tab
+  const paused = { tabId: 3, windowType: 'normal', state: { hasVideo: true, playing: false, title: '', url: 'https://a/' } };
+  assert.strictEqual(L.selectTarget(t, paused, 110), t);
+  // channel filter applies to app tabs too
+  assert.strictEqual(L.selectTarget(null, appInc, 120, 'netflix'), null);
+  assert.strictEqual(L.selectTarget(null, appInc, 130, 'youtube').tabId, 9);
+});
+
+test('navMoveIndex: spatial movement on a 3x3 grid', () => {
+  const grid = [];
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+    grid.push({ left: c * 110, top: r * 110, width: 100, height: 100 });
+  }
+  // from center (4)
+  assert.strictEqual(L.navMoveIndex(grid, 4, 'right'), 5);
+  assert.strictEqual(L.navMoveIndex(grid, 4, 'left'), 3);
+  assert.strictEqual(L.navMoveIndex(grid, 4, 'down'), 7);
+  assert.strictEqual(L.navMoveIndex(grid, 4, 'up'), 1);
+  // from top-left (0)
+  assert.strictEqual(L.navMoveIndex(grid, 0, 'right'), 1);
+  assert.strictEqual(L.navMoveIndex(grid, 0, 'down'), 3);
+  assert.strictEqual(L.navMoveIndex(grid, 0, 'left'), -1);
+  assert.strictEqual(L.navMoveIndex(grid, 0, 'up'), -1);
+  // from bottom-right (8)
+  assert.strictEqual(L.navMoveIndex(grid, 8, 'up'), 5);
+  assert.strictEqual(L.navMoveIndex(grid, 8, 'right'), -1);
+  // straight line wins over diagonal
+  assert.strictEqual(L.navMoveIndex(grid, 1, 'down'), 4);
+  // edge cases
+  assert.strictEqual(L.navMoveIndex([], 0, 'right'), -1);
+  assert.strictEqual(L.navMoveIndex(grid, -1, 'right'), 0);
+  assert.strictEqual(L.navMoveIndex(grid, 99, 'down'), 0);
+  assert.strictEqual(L.navMoveIndex(grid, 4, 'nowhere'), -1);
+});
+
+test('findSkipIndex: en/ja skip hints', () => {
+  const d = [
+    { ariaLabel: '', title: '', text: '再生' },
+    { ariaLabel: '', title: '', text: '広告をスキップ' },
+    { ariaLabel: 'Skip Ad', title: '', text: '' }
+  ];
+  assert.strictEqual(L.findSkipIndex(d), 1);
+  assert.strictEqual(L.findSkipIndex([{ ariaLabel: 'Skip Ad', title: '', text: '' }]), 0);
+  assert.strictEqual(L.findSkipIndex([{ ariaLabel: '', title: '', text: '次へ' }]), -1);
+  assert.strictEqual(L.findSkipIndex([]), -1);
+});
+
 // Mock-page check of content-script pure helpers against a fake DOM-ish link set
 test('generic candidate pipeline: href filter + dedupe (mock page data)', () => {
   const links = [
