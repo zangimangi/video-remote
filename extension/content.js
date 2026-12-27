@@ -300,15 +300,15 @@
 
   var VIDEO_COMMANDS = ['play', 'pause', 'toggle', 'seekTo', 'seekBy', 'setVolume', 'toggleMute', 'setRate'];
 
-  /* Element fullscreen (v0.4.1). requestFullscreen() needs transient
+  /* Element fullscreen. requestFullscreen() needs transient
      activation (a recent user gesture on the page itself); a remote
      command is not a gesture, so the promise rejects with
      NotAllowedError whenever the page has not been touched recently.
-     The old code ignored that promise and always reported ok, which is
-     why fullscreen "sometimes worked, sometimes didn't". Now the
-     rejection is reported as reason 'fullscreen-denied' and the
-     background falls back to a window-level fullscreen toggle
-     (chrome.windows.update), which needs no page gesture. */
+     The rejection is reported as reason 'fullscreen-denied'. Since
+     v0.5.2 the background toggles the window fullscreen FIRST
+     (chrome.windows.update, no page gesture needed) and only calls
+     this as a fallback, or to exit element fullscreen that is
+     already active on the page. */
   function toggleFullscreenInternal() {
     function ok() { return { ok: true, command: 'toggleFullscreen', reason: '' }; }
     function ng() { return { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' }; }

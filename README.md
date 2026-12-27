@@ -1,4 +1,4 @@
-# Video Remote v0.5.1
+# Video Remote v0.5.2
 
 MacのChromeでモニター再生中の動画を、スマホから遠隔操作するリモコン。
 仕様の正本は `~/workspace/video-remote/SPEC.md`。
@@ -42,6 +42,13 @@ MacのChromeでモニター再生中の動画を、スマホから遠隔操作�
 node --test tests/logic.test.js tests/popup.test.js tests/background.test.js tests/content.mock.test.js tests/remote.mock.test.js
 ```
 （content.mock.test.js / remote.mock.test.js は playwright-core がある環境でのみ実Chromiumで実行され、無ければスキップ）
+
+## v0.5.2 の変更点
+
+- **全画面が実機で反応しない問題の再修正**: v0.4.1 は「要素フルスクリーン→拒否されたらウィンドウ全画面」の順だったが、順序を逆転し、background が先に `chrome.windows.update` でウィンドウ全画面を切り替える（拡張APIで確実に効く経路を優先）。要素フルスクリーンはウィンドウ切替が失敗した場合のフォールバックと、要素フルスクリーンが既に有効な場合の解除経路に回した。トグル判定は `chrome.windows.get` の state で行う
+- **診断表示**: 全画面コマンドの処理結果（成功経路／失敗理由／ウィンドウ状態／エラーメッセージ）を拡張側 storage（`vr-last-fullscreen`）に保存し、ポップアップに小さく表示する（例:「全画面: ウィンドウ全画面で成功」）。background の console にも残る
+- アプリウィンドウで両経路とも失敗した場合は専用の理由 `fullscreen-app-failed` を返し、スマホ側に「アプリウィンドウでは全画面にできませんでした。通常のChromeタブで開くと確実です」と表示する。ACK/NAK は必ず返す
+- state の `fullscreen` はウィンドウ state を正とし、要素フルスクリーンは補助とした
 
 ## v0.5.1 の変更点
 
@@ -105,3 +112,4 @@ node --test tests/logic.test.js tests/popup.test.js tests/background.test.js tes
 - v0.4.0 のチャンネル切替と選択モードの実機動作は未確認
 - v0.4.1 の全画面トグル（要素→ウィンドウのフォールバック含む）の実機動作は未確認
 - v0.5.1 の常時ナビ（初回押下での開始＋移動、30秒自動解除）の実機操作感は未確認
+- v0.5.2 の全画面（ウィンドウ優先の切替、特にアプリウィンドウでの `chrome.windows.update` の実挙動）は未確認

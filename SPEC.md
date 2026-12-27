@@ -1,6 +1,6 @@
-# Video Remote 仕様書 v0.5.1
+# Video Remote 仕様書 v0.5.2
 
-作成: 2026-12-27 / 状態: v0.5.1 実装済み
+作成: 2026-12-27 / 状態: v0.5.2 実装済み
 
 - リポジトリ: https://github.com/zangimangi/video-remote
 - 公開URL（GitHub Pages、docs/ 配信想定）: https://zangimangi.github.io/video-remote/
@@ -46,7 +46,7 @@ MacのChrome（モニター接続）で再生中の動画を、スマホのブ�
 - content script はコマンド実行結果 `{ok, command, reason}` を返す（reason例: `no-video` / `unknown-command` / `no-candidate` / `no-next`）
 - background は結果を `{type:'ack', ok, command, reason}` としてスマホへ中継。対象タブなし（`no-target`）・タブ送信失敗（`send-failed`、content script 未注入のタブへは scripting で注入して1回再試行）の場合もNAKを返す
 - スマホ側のフィードバック（v0.5.0で再設計）: 押下はローカルで即座に反応し（沈み込みアニメーション）、ボタンはACK待ちの間「pending（送信済み・応答待ち）」状態を保持する。ACK（ok）で短く点滅して通常に戻る。NAKまたは1秒以内にACKが来なければ、ボタンを警告色にし、理由をトースト表示し、`navigator.vibrate([30,50,30])` で触覚でも知らせる
-- その他の理由: `no-skip-button`（「スキップできる広告ではありません」）、`no-tab`（チャンネル切替先のタブが無い／チャンネルが無い）、`fullscreen-denied`（要素フルスクリーンが許可されなかった。background がウィンドウ全画面へフォールバックするため通常はスマホに届かない）、`fullscreen-failed`（ウィンドウ全画面への切替も失敗した）
+- その他の理由: `no-skip-button`（「スキップできる広告ではありません」）、`no-tab`（チャンネル切替先のタブが無い／チャンネルが無い）、`fullscreen-denied`（要素フルスクリーンが許可されなかった。background がウィンドウ全画面へフォールバックするため通常はスマホに届かない）、`fullscreen-failed`（ウィンドウ全画面・要素フルスクリーンの両方が失敗した）、`fullscreen-app-failed`（アプリウィンドウで両方失敗した。スマホ側に「通常のChromeタブで開くと確実」の案内を出す）
 
 ### 状態（拡張 → リモコン）
 
@@ -59,7 +59,7 @@ state:
 - `navActive` / `navTitle`（候補ハイライト表示中か、ハイライト中の候補タイトル）
 - `adPlaying` / `adSkippable`（広告再生中か、スキップボタンがあるか）
 - `buffering`（v0.5.0: 再生意思があるのにデータ不足／シーク中で止まっている状態。LCDに「バッファリング中」と出す）
-- `fullscreen`（v0.4.1: 要素フルスクリーン中 `document.fullscreenElement` あり、または対象ウィンドウが全画面状態。background がウィンドウ状態をマージする）
+- `fullscreen`（v0.5.2: 対象ウィンドウの state が `fullscreen` であれば true（こちらが正）。要素フルスクリーン中 `document.fullscreenElement` ありは補助として OR する）
 
 候補データは v0.4.0 からスマホへ送らない（ハイライトナビと next フォールバックのための content 内部処理としてのみ使う）。
 
@@ -75,7 +75,7 @@ state:
 | setVolume | volume（0..1） | 音量 |
 | toggleMute | - | ミュート切替 |
 | setRate | rate | 再生速度 |
-| toggleFullscreen | - | 要素フルスクリーンを試し、拒否されたらウィンドウ全画面へフォールバック（「全画面」節） |
+| toggleFullscreen | - | background がウィンドウ全画面を先に切り替え、失敗したら要素フルスクリーンへフォールバック（「全画面」節） |
 | next | - | 下記「次へ」仕様 |
 | goBack | - | 対象タブで `history.back()` |
 | skipAd | - | ページ上の広告スキップボタンをクリック。無ければNAK `no-skip-button` |
@@ -185,14 +185,19 @@ v0.5.0 までは「選択モード」ボタンでON/OFFするモード方式だ�
 - 汎用: 「次へ」系ボタンのクリック → 先頭候補への遷移
 - クリック／遷移できたらACK、できなければ理由付きNAK（`no-next`）
 
-## 全画面（v0.4.1で修正）
+## 全画面（v0.5.2で再修正）
 
-リモコンからの `toggleFullscreen` は二段構え:
+v0.4.1 では「要素フルスクリーン→拒否されたらウィンドウ全画面」の順だったが、実機（アプリウィンドウ中心の利用）では依然「全画面は反応しない」だったため、v0.5.2 で**順序を逆転し、確実に効く経路を優先**した:
 
-1. **要素フルスクリーン（content）**: `document.fullscreenElement` があれば `exitFullscreen()`、なければ `document.documentElement.requestFullscreen()`。Fullscreen API はページ側の transient activation（最近のユーザー操作）がないと NotAllowedError で拒否されるため、遠隔コマンドではページを最近触っていないと失敗する。成否は Promise で正しく判定し、拒否時は理由 `fullscreen-denied` を返す（v0.4.0 までは Promise を無視して常に成功を返していたため、無言で効かないことがあった）
-2. **ウィンドウ全画面（background、フォールバック）**: `fullscreen-denied` の場合、background が対象タブのウィンドウを `chrome.windows.get` で判定し、`chrome.windows.update(windowId, {state:'fullscreen'|'normal'})` で切り替える。拡張APIなのでジェスチャー不要で確実に効き、アプリウィンドウ（windowType 'app'）でも同じ経路を使う。ウィンドウ切替にも失敗した場合は理由 `fullscreen-failed` のNAKを返す
+1. **ウィンドウ全画面（background、優先）**: `toggleFullscreen` は background が処理し、対象タブのウィンドウを `chrome.windows.get` の state で判定して `chrome.windows.update(windowId, {state:'fullscreen'|'normal'})` で切り替える（'fullscreen' なら 'normal' に戻す）。拡張APIなのでページ側のジェスチャーは不要
+2. **要素フルスクリーン（content、フォールバック）**: ウィンドウ切替が失敗した場合に限り、content が `document.documentElement.requestFullscreen()` / `exitFullscreen()` を試す。Fullscreen API はページ側の transient activation がないと NotAllowedError で拒否されるため、遠隔コマンドでは失敗しやすい（拒否時は理由 `fullscreen-denied`）。また、要素フルスクリーンが既に有効なページでは、その解除は content が担う（background は state 報告の `fullscreen` で把握し、先に content へ送る）
 
-注意: ウィンドウ全画面はページ全体の全画面であり、動画要素だけのフルスクリーンとは見え方が異なる（ツールバー等が消えた通常ページ表示）。解除も同じ経路: 要素フルスクリーン中は content が解除し、ウィンドウ全画面中は content の要求が再度拒否されてフォールバックが 'normal' に戻す。
+診断とフィードバック:
+
+- 処理結果（成功経路 via='window'|'element'、失敗理由、切替前のウィンドウ state、ウィンドウ種別、エラーメッセージ、日時）を storage の `vr-last-fullscreen` に保存し、background の console にも残す。拡張ポップアップに小さく表示する（例:「全画面: ウィンドウ全画面で成功」「全画面: 失敗（アプリウィンドウで失敗: …）」）
+- ACK/NAK は必ず返す。両経路とも失敗した場合は理由付きNAK: 通常ウィンドウでは `fullscreen-failed`、アプリウィンドウでは `fullscreen-app-failed`（スマホ側の文言は「アプリウィンドウでは全画面にできませんでした。通常のChromeタブで開くと確実です」）
+
+注意: ウィンドウ全画面はページ全体の全画面であり、動画要素だけのフルスクリーンとは見え方が異なる（ツールバー等が消えた通常ページ表示）。
 
 ## アプリウィンドウ対応
 
@@ -249,11 +254,20 @@ v0.5.0 までは「選択モード」ボタンでON/OFFするモード方式だ�
 ## 保存
 
 - リモコン側 localStorage: `video-remote-v1`（前回コード）
-- 拡張側 chrome.storage.local: `vr-code`, `vr-peer-status`, `vr-remote-connected`, `vr-target`（対象タブ）, `vr-pinned-tab`（チャンネル切替で固定したタブ、v0.4.0）
+- 拡張側 chrome.storage.local: `vr-code`, `vr-peer-status`, `vr-remote-connected`, `vr-target`（対象タブ）, `vr-pinned-tab`（チャンネル切替で固定したタブ、v0.4.0）, `vr-last-fullscreen`（直近の全画面コマンドの処理結果、v0.5.2。ポップアップの診断表示用）
 
 ## 資産バージョン運用
 
-- リモコン側の CSS/JS 参照に `?v=` を付け、更新時はバージョンを上げる（例 `app.js?v=0.5.1`）。表示バージョンと揃える。
+- リモコン側の CSS/JS 参照に `?v=` を付け、更新時はバージョンを上げる（例 `app.js?v=0.5.2`）。表示バージョンと揃える。
+
+## v0.5.2 の変更点
+
+ユーザー報告（2026-12-27）「全画面は反応しない」への再修正（v0.4.1 の二段構えでも実機で反応しなかった）:
+
+1. **順序の逆転**: `toggleFullscreen` は background が先に `chrome.windows.update` でウィンドウ全画面を切り替える。要素フルスクリーンはウィンドウ切替失敗時のフォールバックと、要素フルスクリーンが既に有効な場合の解除経路に回した。トグル判定は `chrome.windows.get` の state で行う
+2. **診断可能性**: 処理結果を storage の `vr-last-fullscreen` に保存し、ポップアップに小さく表示する。background の console にも残す
+3. **理由の具体化**: アプリウィンドウで両経路とも失敗した場合は専用理由 `fullscreen-app-failed` を返し、スマホ側に通常タブでの利用を案内する文言を出す。ACK/NAK は必ず返す
+4. state の `fullscreen` はウィンドウ state を正とし、要素フルスクリーンは補助とした
 
 ## v0.5.1 の変更点
 
@@ -309,3 +323,4 @@ v0.5.0 までは「選択モード」ボタンでON/OFFするモード方式だ�
 - v0.4.0 のチャンネル切替（前面化・固定）と選択モードの実機動作は未確認
 - v0.5.1 の常時ナビ（初回押下での開始＋移動、決定後の中央ボタンの復帰、30秒自動解除）の実機操作感は未確認
 - v0.4.1 の全画面トグル（要素→ウィンドウのフォールバック含む）の実機動作は未確認
+- v0.5.2 の全画面（ウィンドウ優先の切替、特にアプリウィンドウでの `chrome.windows.update` の実挙動、ポップアップの診断表示）は未確認

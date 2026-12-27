@@ -10,6 +10,7 @@ h1{font-size:14px;margin:0 0 12px;font-weight:600;letter-spacing:.08em}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#666;margin-right:6px}
 .dot.on{background:#3ecf6e}.dot.wait{background:#e0a92e}
 #target{font-size:11px;color:#889;word-break:break-all;margin-top:8px;max-height:3em;overflow:hidden}
+#fsresult{font-size:11px;color:#889;margin-top:6px;min-height:1em}
 .ver{font-size:10px;color:#556;margin-top:14px;text-align:right}
 </style></head><body>
 <h1>VIDEO REMOTE</h1>
@@ -18,7 +19,8 @@ h1{font-size:14px;margin:0 0 12px;font-weight:600;letter-spacing:.08em}
 <p class="qr-hint">スマホのカメラで読み取ると、リモコンが自動で接続します</p>
 <div class="row"><span><span class="dot" id="dot"></span><span id="status">起動中</span></span><span id="remote"></span></div>
 <div id="target"></div>
-<div class="ver">v0.5.1</div>
+<div id="fsresult"></div>
+<div class="ver">v0.5.2</div>
 <script src="lib/logic.js"></script>
 <script src="lib/qrcode.js"></script>
 <script src="popup.js"></script>

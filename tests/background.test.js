@@ -209,50 +209,72 @@ test('closing the pinned tab clears the pin and the target', async () => {
   assert.strictEqual(env.store['vr-target'], undefined);
 });
 
-/* ---------- v0.4.1 fullscreen: element first, window fallback ---------- */
+/* ---------- v0.5.2 fullscreen: window first, element fallback ---------- */
 
 function fsStateUpdates(env) {
   return env.winUpdates.filter((u) => u.props && u.props.state);
 }
+function fsContentCalls(env) {
+  return env.tabMessages.filter((m) => m.msg && m.msg.command === 'toggleFullscreen');
+}
 
-test('toggleFullscreen: element fullscreen ok -> ACK ok, no window toggle', async () => {
+test('toggleFullscreen: window toggle runs FIRST (content not consulted), result recorded', async () => {
   const env = makeEnv({ contentResult: { ok: true, command: 'toggleFullscreen', reason: '' } });
   stateMsg(env, 11, YT_STATE);
   await tick(50);
   peerCmd(env, { command: 'toggleFullscreen' });
   await tick(50);
-  const acks = peerPayloads(env, 'ack');
-  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
-  assert.strictEqual(fsStateUpdates(env).length, 0);
-});
-
-test('toggleFullscreen: element denied -> window fullscreen fallback, and back to normal', async () => {
-  const env = makeEnv({ contentResult: { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' } });
-  stateMsg(env, 11, YT_STATE);
-  await tick(50);
-  peerCmd(env, { command: 'toggleFullscreen' });
-  await tick(50);
-  let ups = fsStateUpdates(env);
+  const ups = fsStateUpdates(env);
   assert.strictEqual(ups.length, 1);
   assert.strictEqual(ups[0].windowId, 1);
   assert.strictEqual(ups[0].props.state, 'fullscreen');
   assert.strictEqual(env.winState.state, 'fullscreen');
-  let acks = peerPayloads(env, 'ack');
+  // window-first: the content script never got a fullscreen command
+  assert.strictEqual(fsContentCalls(env).length, 0);
+  const acks = peerPayloads(env, 'ack');
   assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
-
-  /* Toggle again while the window is fullscreen: content denies again
-     (no element fullscreen to exit), fallback flips the window back. */
-  peerCmd(env, { command: 'toggleFullscreen' });
-  await tick(50);
-  ups = fsStateUpdates(env);
-  assert.strictEqual(ups.length, 2);
-  assert.strictEqual(ups[1].props.state, 'normal');
-  assert.strictEqual(env.winState.state, 'normal');
-  acks = peerPayloads(env, 'ack');
-  assert.strictEqual(acks.filter((a) => a.command === 'toggleFullscreen' && a.ok).length, 2);
+  const rec = env.store['vr-last-fullscreen'];
+  assert.ok(rec, 'fullscreen result must be recorded for the popup');
+  assert.strictEqual(rec.ok, true);
+  assert.strictEqual(rec.via, 'window');
+  assert.strictEqual(rec.windowType, 'normal');
+  assert.strictEqual(rec.targetState, 'fullscreen');
 });
 
-test('toggleFullscreen: element denied and window toggle fails -> NAK fullscreen-failed', async () => {
+test('toggleFullscreen: window fullscreen toggles back to normal', async () => {
+  const env = makeEnv({ windowState: 'fullscreen' });
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  const ups = fsStateUpdates(env);
+  assert.strictEqual(ups.length, 1);
+  assert.strictEqual(ups[0].props.state, 'normal');
+  assert.strictEqual(env.winState.state, 'normal');
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+  assert.strictEqual(env.store['vr-last-fullscreen'].targetState, 'normal');
+});
+
+test('toggleFullscreen: window toggle fails -> element fullscreen fallback succeeds', async () => {
+  const env = makeEnv({
+    contentResult: { ok: true, command: 'toggleFullscreen', reason: '' },
+    winUpdateFails: true
+  });
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  assert.strictEqual(fsStateUpdates(env).length, 1); // attempted first
+  assert.strictEqual(fsContentCalls(env).length, 1); // then element fallback
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+  const rec = env.store['vr-last-fullscreen'];
+  assert.strictEqual(rec.via, 'element');
+  assert.ok(rec.windowError, 'the window failure must be recorded');
+});
+
+test('toggleFullscreen: window fails and element denied -> NAK fullscreen-failed, details recorded', async () => {
   const env = makeEnv({
     contentResult: { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' },
     winUpdateFails: true
@@ -263,10 +285,15 @@ test('toggleFullscreen: element denied and window toggle fails -> NAK fullscreen
   await tick(50);
   const acks = peerPayloads(env, 'ack');
   assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && !a.ok && a.reason === 'fullscreen-failed'));
+  const rec = env.store['vr-last-fullscreen'];
+  assert.strictEqual(rec.ok, false);
+  assert.strictEqual(rec.reason, 'fullscreen-failed');
+  assert.strictEqual(rec.contentReason, 'fullscreen-denied');
+  assert.ok(rec.windowError);
 });
 
-test('toggleFullscreen: app-window tab also uses the window fallback', async () => {
-  const env = makeEnv({ contentResult: { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' } });
+test('toggleFullscreen: app window uses the window toggle on its own window', async () => {
+  const env = makeEnv();
   stateMsg(env, 13, CLIP_STATE); // tab 13 lives in window 2 (type 'app')
   await tick(50);
   peerCmd(env, { command: 'toggleFullscreen' });
@@ -277,6 +304,36 @@ test('toggleFullscreen: app-window tab also uses the window fallback', async () 
   assert.strictEqual(ups[0].props.state, 'fullscreen');
   const acks = peerPayloads(env, 'ack');
   assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+  assert.strictEqual(env.store['vr-last-fullscreen'].windowType, 'app');
+});
+
+test('toggleFullscreen: app window, both paths fail -> NAK fullscreen-app-failed', async () => {
+  const env = makeEnv({
+    contentResult: { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' },
+    winUpdateFails: true
+  });
+  stateMsg(env, 13, CLIP_STATE); // app window
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && !a.ok && a.reason === 'fullscreen-app-failed'));
+  const rec = env.store['vr-last-fullscreen'];
+  assert.strictEqual(rec.ok, false);
+  assert.strictEqual(rec.windowType, 'app');
+});
+
+test('toggleFullscreen: element fullscreen already active -> content exits it', async () => {
+  const env = makeEnv({ contentResult: { ok: true, command: 'toggleFullscreen', reason: '' } });
+  stateMsg(env, 11, Object.assign({}, YT_STATE, { fullscreen: true }));
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  assert.strictEqual(fsContentCalls(env).length, 1);
+  assert.strictEqual(fsStateUpdates(env).length, 0);
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+  assert.strictEqual(env.store['vr-last-fullscreen'].via, 'element');
 });
 
 test('state relay: window fullscreen is reflected as state.fullscreen', async () => {

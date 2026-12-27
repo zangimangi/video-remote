@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.5.1 */
+/* Video Remote - remote client v0.5.2 */
 (function () {
   'use strict';
   var L = window.VRLogic;
@@ -120,7 +120,8 @@
     'bad-arg': '引数が不正です',
     'no-skip-button': 'スキップできる広告ではありません',
     'fullscreen-denied': '全画面が許可されませんでした',
-    'fullscreen-failed': '全画面の切替に失敗しました'
+    'fullscreen-failed': '全画面の切替に失敗しました',
+    'fullscreen-app-failed': 'アプリウィンドウでは全画面にできませんでした。通常のChromeタブで開くと確実です'
   };
   var pending = {}; // command -> {el, timer}
   var toastTimer = null;
