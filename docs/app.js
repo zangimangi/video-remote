@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.5.3 */
+/* Video Remote - remote client v0.5.4 */
 (function () {
   'use strict';
   var L = window.VRLogic;
@@ -119,9 +119,7 @@
     'no-candidate': '候補がありません', 'no-next': '次の動画がありません',
     'bad-arg': '引数が不正です',
     'no-skip-button': 'スキップできる広告ではありません',
-    'fullscreen-denied': '全画面が許可されませんでした',
-    'fullscreen-failed': '全画面の切替に失敗しました',
-    'fullscreen-app-failed': 'アプリウィンドウでは全画面にできませんでした。通常のChromeタブで開くと確実です'
+    'fullscreen-denied': '全画面が許可されませんでした。Mac側で一度ページをクリックすると効く場合があります'
   };
   var pending = {}; // command -> {el, timer}
   var toastTimer = null;
@@ -130,12 +128,12 @@
     try { if (navigator.vibrate) navigator.vibrate([30, 50, 30]); } catch (e) {}
   }
 
-  function showToast(text) {
+  function showToast(text, ms) {
     var el = $('toast');
     el.textContent = text;
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.hidden = true; }, 2600);
+    toastTimer = setTimeout(function () { el.hidden = true; }, ms || 2600);
   }
 
   function resolvePending(command, ok) {
@@ -156,16 +154,22 @@
     }
   }
 
-  function failCommand(command, reasonText) {
+  function failCommand(command, reasonText, toastMs) {
     resolvePending(command, false);
     vibrateFail();
-    showToast(reasonText);
+    showToast(reasonText, toastMs);
   }
 
   function handleAck(ack) {
     if (ack.ok) { resolvePending(ack.command, true); return; }
     if ((ack.command === 'navStart' || ack.command === 'navMove') && ack.reason === 'no-candidate') {
       setHighlightUI(false);
+    }
+    /* Fullscreen denial gets the full guidance as the message
+       itself (longer toast), not the generic wrapper. */
+    if (ack.reason === 'fullscreen-denied') {
+      failCommand(ack.command, ACK_REASONS['fullscreen-denied'], 4200);
+      return;
     }
     failCommand(ack.command,
       'Mac側で実行できませんでした' + (ACK_REASONS[ack.reason] ? '（' + ACK_REASONS[ack.reason] + '）' : ''));
@@ -264,13 +268,13 @@
     else if (s.buffering) setLcdState('バッファリング中');
     else setLcdState(s.playing ? '再生中' : '一時停止');
 
-    /* Center icon always matches the playback state (while a
-       highlight is up it shows the select check instead).
-       Cross-faded by CSS. */
+    /* Center icon always matches the playback state -- even while
+       a highlight is up (v0.5.4: the center button's DISPLAY never
+       switches to "select"; only its action does). Cross-faded
+       by CSS. */
     var showPlay = !s.playing;
-    $('iconPlay').classList.toggle('show', !hl && showPlay);
-    $('iconPause').classList.toggle('show', !hl && !showPlay);
-    $('iconOk').classList.toggle('show', hl);
+    $('iconPlay').classList.toggle('show', showPlay);
+    $('iconPause').classList.toggle('show', !showPlay);
 
     if (!seeking) {
       setSliderFill($('seekBar'), s.duration ? (s.currentTime / s.duration) * 100 : 0);
@@ -368,20 +372,20 @@
      highlight on the Mac page. The content script starts the
      highlight and applies the pressed direction in a single
      navMove, so the first press already moves -- no mode to enter.
-     The center button follows the highlight: while a highlight is
-     up it is "select", otherwise it is play/pause. The -/+10s keys
-     sit OUTSIDE the pad as half-moon shapes, with long-press
+     The center button's ACTION follows the highlight: while a
+     highlight is up it selects, otherwise it toggles playback.
+     Its DISPLAY never changes (v0.5.4): the ring has no direction
+     glyphs, the pad does not change color, and the center always
+     shows the play/pause icon for the current playback state.
+     "A highlight is up" is shown only on the LCD (選択中: ...) and
+     by the highlight frame on the Mac page itself. The -/+10s
+     keys sit OUTSIDE the pad as half-moon shapes, with long-press
      repeat, and always seek. */
   var hl = false; // a candidate highlight is up on the Mac page
   function setHighlightUI(on) {
+    /* Display is intentionally untouched (v0.5.4); this only tracks
+       the state that decides what the center button DOES. */
     hl = !!on;
-    $('padBox').classList.toggle('highlight', hl);
-    $('toggleBtn').setAttribute('aria-label', hl ? '決定' : '再生／一時停止');
-    if (state) {
-      $('iconPlay').classList.toggle('show', hl ? false : !state.playing);
-      $('iconPause').classList.toggle('show', hl ? false : !!state.playing);
-    }
-    $('iconOk').classList.toggle('show', hl);
   }
 
   function padMove(dir, el) {

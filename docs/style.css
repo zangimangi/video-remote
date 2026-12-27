@@ -1,4 +1,4 @@
-/* Video Remote - realistic remote control styling v0.5.3
+/* Video Remote - realistic remote control styling v0.5.4
    Layout rules (UI review v0.5.0):
    - one screen, no scrolling on the remote view; frequent controls in
      the lower thumb half, destructive actions (disconnect) at the top
@@ -146,18 +146,14 @@ input{font-size:16px} /* keep >=16px: prevents iOS focus zoom */
   box-shadow:0 6px 0 #0f1013,0 12px 22px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.25),inset 0 -6px 12px rgba(0,0,0,.45);
   transition:border-color 160ms ease-out,box-shadow 160ms ease-out;
 }
-/* highlight active (v0.5.1: no mode toggle -- the pad always
-   navigates): the whole pad takes the selected color and the center
-   becomes "select" for as long as a highlight is shown. */
-.pad.highlight{
-  border-color:#ffd23f;
-  box-shadow:0 6px 0 #0f1013,0 12px 22px rgba(0,0,0,.55),0 0 0 3px rgba(255,210,63,.45),inset 0 1px 0 rgba(255,255,255,.25),inset 0 -6px 12px rgba(0,0,0,.45);
-}
+/* The pad NEVER changes appearance for the highlight state
+   (v0.5.4): no color change, no direction glyphs -- the ring is a
+   plain blank ring. A highlight being up is shown only on the LCD
+   and on the Mac page itself. */
 .pad-dir{
   position:absolute;width:52px;height:52px;border:0;border-radius:50%;background:transparent;
   color:#dfe2e9;display:grid;place-items:center;box-shadow:none!important;
 }
-.pad-dir svg{width:24px;height:24px}
 .pad-dir:active{box-shadow:inset 0 3px 8px rgba(0,0,0,.55)!important}
 .pad-up{top:2px;left:50%;transform:translateX(-50%)}
 .pad-down{bottom:2px;left:50%;transform:translateX(-50%)}
@@ -182,7 +178,6 @@ input{font-size:16px} /* keep >=16px: prevents iOS focus zoom */
   transition:opacity 120ms ease-out,transform 120ms ease-out;pointer-events:none;
 }
 .center-btn .cicon.show{opacity:1;transform:scale(1)}
-.pad.highlight .center-btn{background:radial-gradient(circle at 35% 28%,#8a6d1f,#5c4a14 68%,#453806);border-color:#ffd23f;color:#ffe9a8}
 .half-btn{
   width:58px;height:96px;flex:none;color:#e8eaef;
   border:1px solid #5a5f6c;

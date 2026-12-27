@@ -300,30 +300,164 @@
 
   var VIDEO_COMMANDS = ['play', 'pause', 'toggle', 'seekTo', 'seekBy', 'setVolume', 'toggleMute', 'setRate'];
 
-  /* Element fullscreen. requestFullscreen() needs transient
-     activation (a recent user gesture on the page itself); a remote
-     command is not a gesture, so the promise rejects with
-     NotAllowedError whenever the page has not been touched recently.
-     The rejection is reported as reason 'fullscreen-denied'. Since
-     v0.5.2 the background toggles the window fullscreen FIRST
-     (chrome.windows.update, no page gesture needed) and only calls
-     this as a fallback, or to exit element fullscreen that is
-     already active on the page. */
-  function toggleFullscreenInternal() {
-    function ok() { return { ok: true, command: 'toggleFullscreen', reason: '' }; }
-    function ng() { return { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' }; }
-    try {
-      var p = null;
-      if (document.fullscreenElement) p = document.exitFullscreen();
-      else if (document.documentElement.requestFullscreen) p = document.documentElement.requestFullscreen();
-      else return Promise.resolve(ng());
-      if (p && typeof p.then === 'function') {
-        return p.then(ok, ng);
+  /* Site-native fullscreen (v0.5.4). The user's decision: the remote's
+     fullscreen button must produce the SITE's own fullscreen (on
+     YouTube, the player's fullscreen), never a window fullscreen --
+     the v0.5.2 window-first path (chrome.windows.update) is gone.
+     requestFullscreen() needs transient activation (a recent user
+     gesture on the page itself); a remote command is not a gesture,
+     so requests can be rejected with NotAllowedError. Attempts run
+     in order and each outcome is judged by the real state
+     (fullscreenchange / document.fullscreenElement), never assumed:
+       YouTube: .ytp-fullscreen-button click -> player element
+         requestFullscreen -> video requestFullscreen -> 'f' keydown.
+       Generic: the site's own fullscreen button (if any) -> video
+         requestFullscreen.
+     Already in element fullscreen: the same button toggles out
+     (button re-click, else document.exitFullscreen()).
+     Every attempt is recorded in result.attempts and the winning
+     step in result.via, which the background stores as diagnostics
+     (vr-last-fullscreen). Total failure is reason 'fullscreen-denied'. */
+  function fsWaitForEnter(timeoutMs) {
+    return new Promise(function (resolve) {
+      if (document.fullscreenElement) { resolve(true); return; }
+      var done = false;
+      function finish(v) {
+        if (done) return; done = true;
+        document.removeEventListener('fullscreenchange', onCh);
+        resolve(v);
       }
-      return Promise.resolve(ok());
-    } catch (e) {
-      return Promise.resolve(ng());
+      function onCh() { if (document.fullscreenElement) finish(true); }
+      document.addEventListener('fullscreenchange', onCh);
+      setTimeout(function () { finish(!!document.fullscreenElement); }, timeoutMs);
+    });
+  }
+
+  function fsWaitForExit(timeoutMs) {
+    return new Promise(function (resolve) {
+      if (!document.fullscreenElement) { resolve(true); return; }
+      var done = false;
+      function finish(v) {
+        if (done) return; done = true;
+        document.removeEventListener('fullscreenchange', onCh);
+        resolve(v);
+      }
+      function onCh() { if (!document.fullscreenElement) finish(true); }
+      document.addEventListener('fullscreenchange', onCh);
+      setTimeout(function () { finish(!document.fullscreenElement); }, timeoutMs);
+    });
+  }
+
+  function fsTryRequest(el) {
+    if (!el || typeof el.requestFullscreen !== 'function') return Promise.resolve(false);
+    var p;
+    try { p = el.requestFullscreen(); } catch (e) { return Promise.resolve(false); }
+    return Promise.resolve(p).then(
+      function () { return !!document.fullscreenElement; },
+      function () { return false; });
+  }
+
+  function fsClickAndWait(btn, entering) {
+    try { btn.click(); } catch (e) { /* judged by state below */ }
+    return entering ? fsWaitForEnter(700) : fsWaitForExit(700);
+  }
+
+  /* Best-effort: a visible button whose label says fullscreen. */
+  function findSiteFullscreenButton() {
+    var els = Array.prototype.slice.call(
+      document.querySelectorAll('button, a, [role="button"]'), 0, 300);
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var label = ((el.getAttribute('aria-label') || '') + ' ' +
+        (el.title || '') + ' ' + (el.textContent || '')).toLowerCase();
+      if (!/fullscreen|full screen|全画面/.test(label)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return el;
     }
+    return null;
+  }
+
+  function toggleFullscreenInternal() {
+    var attempts = [];
+    function note(step, ok) { attempts.push({ step: step, ok: !!ok }); }
+    function done(ok, via) {
+      return {
+        ok: ok, command: 'toggleFullscreen',
+        reason: ok ? '' : 'fullscreen-denied',
+        via: via || '', attempts: attempts
+      };
+    }
+    var v = pickVideo();
+
+    /* Exit path: element fullscreen is already up on the page. */
+    if (document.fullscreenElement) {
+      var exitBtn = document.querySelector('.ytp-fullscreen-button') || findSiteFullscreenButton();
+      var chain = Promise.resolve(false);
+      if (exitBtn) {
+        chain = fsClickAndWait(exitBtn, false).then(function (exited) {
+          note('button', exited);
+          return exited;
+        });
+      }
+      return chain.then(function (exited) {
+        if (exited) return done(true, 'exit-button');
+        if (typeof document.exitFullscreen !== 'function') return done(false, '');
+        var p;
+        try { p = document.exitFullscreen(); } catch (e) { p = null; }
+        return Promise.resolve(p).then(
+          function () { return !document.fullscreenElement; },
+          function () { return false; }
+        ).then(function (ok) {
+          note('exitFullscreen', ok);
+          return done(ok, ok ? 'exit' : '');
+        });
+      });
+    }
+
+    if (isYouTube()) {
+      var ytBtn = document.querySelector('.ytp-fullscreen-button');
+      var first = ytBtn ? fsClickAndWait(ytBtn, true).then(function (ok) {
+        note('yt-button', ok);
+        return ok;
+      }) : Promise.resolve(false);
+      return first.then(function (ok1) {
+        if (ok1) return done(true, 'yt-button');
+        return fsTryRequest(document.querySelector('.html5-video-player')).then(function (ok2) {
+          note('player', ok2);
+          if (ok2) return done(true, 'player');
+          return fsTryRequest(v).then(function (ok3) {
+            note('video', ok3);
+            if (ok3) return done(true, 'video');
+            /* Last resort: YouTube's own 'f' fullscreen shortcut. */
+            try {
+              document.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'f', code: 'KeyF', keyCode: 70, which: 70,
+                bubbles: true, cancelable: true
+              }));
+            } catch (e) { /* judged by state below */ }
+            return fsWaitForEnter(700).then(function (ok4) {
+              note('key-f', ok4);
+              return done(ok4, ok4 ? 'key-f' : '');
+            });
+          });
+        });
+      });
+    }
+
+    /* Generic sites: the site's own fullscreen button first, then
+       the video element itself. */
+    var siteBtn = findSiteFullscreenButton();
+    var gFirst = siteBtn ? fsClickAndWait(siteBtn, true).then(function (ok) {
+      note('site-button', ok);
+      return ok;
+    }) : Promise.resolve(false);
+    return gFirst.then(function (ok1) {
+      if (ok1) return done(true, 'site-button');
+      return fsTryRequest(v).then(function (ok2) {
+        note('video', ok2);
+        return done(ok2, ok2 ? 'video' : '');
+      });
+    });
   }
 
   /* Returns a result the background forwards to the phone as an ACK/NAK:

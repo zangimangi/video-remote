@@ -1,8 +1,11 @@
 'use strict';
 /* Mock tests for the phone-side remote UI (docs/app.js) in headless
    Chromium (playwright-core), with PeerJS replaced by a stub.
-   Covers v0.5.1: no selection-mode button, the pad always navigates,
-   the center button follows the highlight state. */
+   Covers v0.5.1: no selection-mode button, the pad always navigates.
+   Covers v0.5.4: the pad is a plain blank ring (no direction glyphs,
+   no highlight color change) and the center button always displays
+   play/pause -- only its ACTION becomes "select" while a highlight
+   is up. */
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
@@ -91,7 +94,7 @@ if (!pw) {
   });
   test.after(async () => { if (browser) await browser.close(); });
 
-  test('v0.5.1: no mode button; first direction press navigates; center follows highlight', async (t) => {
+  test('v0.5.4: blank ring, no glyphs; center display is always play/pause, action follows highlight', async (t) => {
     if (!browser) { t.skip('chromium launch failed'); return; }
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await loadRemote(page);
@@ -104,6 +107,12 @@ if (!pw) {
     assert.strictEqual(await page.isVisible('#upBtn'), true);
     assert.strictEqual(await page.isVisible('#downBtn'), true);
 
+    /* v0.5.4: the ring is plain -- no direction glyphs anywhere on
+       the pad, and there is no "select" (check) icon at all. */
+    assert.strictEqual(await page.evaluate(() => document.querySelectorAll('#padBox svg').length), 2); // center play+pause only
+    assert.strictEqual(await page.evaluate(() => document.querySelectorAll('#padBox .pad-dir svg').length), 0);
+    assert.strictEqual(await page.evaluate(() => document.getElementById('iconOk')), null);
+
     await pushState(page, {});
     /* playing -> center shows pause */
     assert.strictEqual(await page.evaluate(() => document.getElementById('iconPause').classList.contains('show')), true);
@@ -114,21 +123,24 @@ if (!pw) {
     assert.deepStrictEqual(await sentCommands(page), ['navMove:right']);
     await ack(page, 'navMove');
 
-    /* The Mac reports the highlight up: pad takes the highlight
-       color and the center becomes "select". */
+    /* The Mac reports the highlight up: the pad does NOT change
+       (no highlight class, no color swap), the center STILL shows
+       the pause icon and keeps its play/pause label -- only the
+       LCD shows 選択中 and the center's ACTION becomes select. */
     await pushState(page, { navActive: true, navTitle: 'Video 2' });
-    assert.strictEqual(await page.evaluate(() => document.getElementById('padBox').classList.contains('highlight')), true);
-    assert.strictEqual(await page.evaluate(() => document.getElementById('iconOk').classList.contains('show')), true);
-    assert.strictEqual(await page.getAttribute('#toggleBtn', 'aria-label'), '決定');
+    assert.strictEqual(await page.evaluate(() => document.getElementById('padBox').classList.contains('highlight')), false);
+    assert.strictEqual(await page.evaluate(() => document.getElementById('iconPause').classList.contains('show')), true);
+    assert.strictEqual(await page.evaluate(() => document.getElementById('iconPlay').classList.contains('show')), false);
+    assert.strictEqual(await page.getAttribute('#toggleBtn', 'aria-label'), '再生／一時停止');
     assert.strictEqual(await page.textContent('#lcdState'), '選択中: Video 2');
 
-    /* Center now selects. */
+    /* Center now selects (action), despite showing pause. */
     await page.click('#toggleBtn');
     assert.deepStrictEqual(await sentCommands(page), ['navMove:right', 'navSelect']);
     await ack(page, 'navSelect');
 
     /* After the select, the Mac reports no highlight (paused):
-       the center is play/pause again and shows play. */
+       the center shows play again. */
     await pushState(page, { navActive: false, navTitle: '', playing: false });
     assert.strictEqual(await page.evaluate(() => document.getElementById('padBox').classList.contains('highlight')), false);
     assert.strictEqual(await page.getAttribute('#toggleBtn', 'aria-label'), '再生／一時停止');

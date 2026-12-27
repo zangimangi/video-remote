@@ -91,13 +91,13 @@ function popupWithFsResult(fsResult) {
   return els;
 }
 
-test('popup: last fullscreen result (window success) is shown (v0.5.2)', () => {
-  const els = popupWithFsResult({ ok: true, via: 'window', windowType: 'app', targetState: 'fullscreen', at: 1 });
-  assert.strictEqual(els.fsresult.textContent, '全画面: ウィンドウ全画面で成功');
+test('popup: last fullscreen result (site-button success) is shown (v0.5.4)', () => {
+  const els = popupWithFsResult({ ok: true, via: 'yt-button', attempts: [{ step: 'yt-button', ok: true }], at: 1 });
+  assert.strictEqual(els.fsresult.textContent, '全画面: YouTubeの全画面ボタンで成功');
 });
 
-test('popup: last fullscreen result (failure) shows the reason (v0.5.2)', () => {
-  const els = popupWithFsResult({ ok: false, via: null, reason: 'fullscreen-app-failed', windowType: 'app', windowError: 'boom', at: 1 });
+test('popup: last fullscreen result (denied) shows the reason (v0.5.4)', () => {
+  const els = popupWithFsResult({ ok: false, via: null, reason: 'fullscreen-denied', attempts: [{ step: 'yt-button', ok: false }], at: 1 });
   assert.ok(els.fsresult.textContent.indexOf('全画面: 失敗') === 0, els.fsresult.textContent);
-  assert.ok(els.fsresult.textContent.indexOf('アプリウィンドウで失敗') >= 0, els.fsresult.textContent);
+  assert.ok(els.fsresult.textContent.indexOf('全画面が許可されませんでした') >= 0, els.fsresult.textContent);
 });

@@ -107,23 +107,12 @@ function broadcastTabs() {
 
 function relayState(payload) {
   buildChannels().then(function (list) {
-    function finish(windowFullscreen) {
-      var st = Object.assign({}, payload.state);
-      /* fullscreen (v0.5.2): the window state is authoritative; the
-         element fullscreen reported by content is only auxiliary. */
-      st.fullscreen = !!windowFullscreen || !!payload.state.fullscreen;
-      var out = { type: 'state', state: st, tabs: list };
-      chrome.runtime.sendMessage({ kind: 'vr-to-peer', payload: out }, function () { void chrome.runtime.lastError; });
-    }
-    if (target && target.tabId != null) {
-      chrome.tabs.get(target.tabId).then(function (tab) {
-        return chrome.windows.get(tab.windowId);
-      }).then(function (w) {
-        finish(!!(w && w.state === 'fullscreen'));
-      }).catch(function () { finish(false); });
-    } else {
-      finish(false);
-    }
+    /* fullscreen (v0.5.4): the page's own element fullscreen state
+       (document.fullscreenElement, reported by content) is the only
+       source. Window state is never merged in -- the remote's
+       fullscreen is the site's fullscreen, not a window state. */
+    var out = { type: 'state', state: payload.state, tabs: list };
+    chrome.runtime.sendMessage({ kind: 'vr-to-peer', payload: out }, function () { void chrome.runtime.lastError; });
   });
 }
 
@@ -278,17 +267,13 @@ function forwardCommand(payload) {
   });
 }
 
-/* Fullscreen (v0.5.2): window-first. v0.4.1 tried element fullscreen
-   first and fell back to the window toggle, but on the user's real
-   setup (videos playing in an app window) fullscreen still did not
-   react. So the order is reversed: the background toggles the window
-   itself via chrome.windows.update FIRST -- an extension API that
-   needs no page gesture (element fullscreen via requestFullscreen
-   has no transient activation behind a remote command and is denied
-   whenever the page was not touched recently). Element fullscreen
-   is now only the fallback for when the window toggle fails, plus
-   the exit path when element fullscreen is already active on the
-   page (tracked per tab from state reports).
+/* Fullscreen (v0.5.4): site-native only. The command is delivered
+   to the content script, which drives the PAGE's own fullscreen
+   (YouTube's player fullscreen button and friends -- see content.js).
+   The v0.5.2 window toggle via chrome.windows.update is abolished:
+   the user decided fullscreen means the site's fullscreen display.
+   There is no window fallback; when every page-side attempt fails
+   the phone gets a NAK 'fullscreen-denied' with guidance.
    Every outcome is recorded to storage 'vr-last-fullscreen' (the
    popup shows it) and logged to the background console, and an
    ACK/NAK is always returned -- never silence. */
@@ -303,65 +288,26 @@ function handleFullscreenCommand(payload) {
   function ack(ok, reason) {
     sendAck({ type: 'ack', ok: ok, command: 'toggleFullscreen', reason: reason || '' });
   }
-  function done(ok, info) {
-    info.ok = ok;
-    recordFullscreenResult(info);
-    if (ok) ack(true);
-    else ack(false, info.reason || 'fullscreen-failed');
-  }
   resolveDeliveryTabId().then(function (tabId) {
-    if (tabId == null) { done(false, { via: null, reason: 'no-target' }); return; }
-    chrome.tabs.get(tabId).then(function (tab) {
-      return windowTypeFor(tab).then(function (wt) {
-        var isApp = wt === 'app';
-        function failReason(res) {
-          if (!res) return 'send-failed';
-          /* In an app window a total failure gets its own reason so
-             the phone can tell the user a normal Chrome tab works. */
-          return isApp ? 'fullscreen-app-failed' : 'fullscreen-failed';
-        }
-        function elementFallback(winError) {
-          deliverCommand(tabId, cmdMsg).then(function (res) {
-            if (res && res.ok) {
-              done(true, { via: 'element', windowType: wt, windowError: winError || '' });
-              return;
-            }
-            done(false, {
-              via: null, reason: failReason(res), windowType: wt,
-              windowError: winError || '',
-              contentReason: res ? (res.reason || '') : ''
-            });
-          });
-        }
-        function windowToggle() {
-          if (tab.windowId == null) { elementFallback('no-window'); return; }
-          chrome.windows.get(tab.windowId).then(function (w) {
-            var cur = (w && w.state) || 'unknown';
-            var next = (cur === 'fullscreen') ? 'normal' : 'fullscreen';
-            chrome.windows.update(tab.windowId, { state: next }).then(function () {
-              done(true, { via: 'window', windowType: wt, windowState: cur, targetState: next });
-            }).catch(function (e) {
-              elementFallback(e && e.message ? e.message : 'windows.update failed');
-            });
-          }).catch(function (e) {
-            elementFallback(e && e.message ? e.message : 'windows.get failed');
-          });
-        }
-        /* Element fullscreen already active on the page (e.g. the
-           user entered it on the Mac): exiting it is content's job.
-           If that fails, the window toggle still runs. */
-        var ts = tabStates[tabId] || {};
-        if (ts.elementFullscreen) {
-          deliverCommand(tabId, cmdMsg).then(function (res) {
-            if (res && res.ok) { done(true, { via: 'element', windowType: wt }); return; }
-            windowToggle();
-          });
-          return;
-        }
-        windowToggle();
-      });
-    }).catch(function (e) {
-      done(false, { via: null, reason: 'no-target', error: (e && e.message) || '' });
+    if (tabId == null) {
+      recordFullscreenResult({ ok: false, via: null, reason: 'no-target', attempts: [] });
+      ack(false, 'no-target');
+      return;
+    }
+    deliverCommand(tabId, cmdMsg).then(function (res) {
+      if (!res) {
+        recordFullscreenResult({ ok: false, via: null, reason: 'send-failed', attempts: [] });
+        ack(false, 'send-failed');
+        return;
+      }
+      if (res.ok) {
+        recordFullscreenResult({ ok: true, via: res.via || '', reason: '', attempts: res.attempts || [] });
+        ack(true);
+        return;
+      }
+      var reason = res.reason || 'fullscreen-denied';
+      recordFullscreenResult({ ok: false, via: res.via || null, reason: reason, attempts: res.attempts || [] });
+      ack(false, reason);
     });
   });
 }
@@ -388,8 +334,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender) {
     var st = msg.payload.state || {};
     tabStates[tab.id] = {
       hasVideo: !!st.hasVideo, playing: !!st.playing,
-      title: st.title || '', url: st.url || tab.url || '',
-      elementFullscreen: !!st.fullscreen
+      title: st.title || '', url: st.url || tab.url || ''
     };
     windowTypeFor(tab).then(function (wt) {
       if (pinnedTabId != null) {

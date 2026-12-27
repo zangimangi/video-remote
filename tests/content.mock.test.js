@@ -272,28 +272,132 @@ if (!pw) {
     await page.close();
   });
 
-  test('toggleFullscreen: requestFullscreen rejection -> NAK fullscreen-denied (v0.4.1)', async (t) => {
-    const page = await pageOrSkip(t); if (!page) return;
-    await loadContent(page, 'https://example.com/watch', '<video></video>');
-    /* No transient activation: the Fullscreen API rejects. The old code
-       swallowed this and reported ok. */
-    await page.evaluate(() => {
-      document.documentElement.requestFullscreen = () =>
-        Promise.reject(new DOMException('gesture required', 'NotAllowedError'));
+  /* ---------- v0.5.4: site-native fullscreen ----------
+     document.fullscreenElement is faked with a defineProperty stub
+     so the mock page can play the role of the site's own fullscreen
+     machinery (button clicks / requestFullscreen that "work"). */
+
+  const FS_STUB = `
+    window.__fsEl = null;
+    Object.defineProperty(document, 'fullscreenElement', {
+      configurable: true, get: function () { return window.__fsEl; }
     });
+    window.__enterFs = function (el) {
+      window.__fsEl = el;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    };
+  `;
+
+  test('toggleFullscreen (YouTube): the player fullscreen button is tried first and wins', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    await loadContent(page, 'https://www.youtube.com/watch?v=fs1', `
+      <div class="html5-video-player">
+        <video></video>
+        <button class="ytp-fullscreen-button">全画面</button>
+      </div>
+      <script>
+        ${FS_STUB}
+        window.__order = [];
+        var player = document.querySelector('.html5-video-player');
+        document.querySelector('.ytp-fullscreen-button').addEventListener('click', function () {
+          window.__order.push('yt-button');
+          window.__enterFs(player);
+        });
+        player.requestFullscreen = function () { window.__order.push('player'); return Promise.resolve(); };
+      </script>`);
     const res = await cmd(page, { command: 'toggleFullscreen' });
-    assert.deepStrictEqual([res.ok, res.reason], [false, 'fullscreen-denied']);
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.via, 'yt-button');
+    assert.deepStrictEqual(res.attempts, [{ step: 'yt-button', ok: true }]);
+    /* The player requestFullscreen fallback was NOT needed. */
+    assert.deepStrictEqual(await page.evaluate(() => window.__order), ['yt-button']);
     await page.close();
   });
 
-  test('toggleFullscreen: requestFullscreen success -> ok, state reports fullscreen', async (t) => {
+  test('toggleFullscreen (YouTube): button does nothing -> player requestFullscreen is next', async (t) => {
     const page = await pageOrSkip(t); if (!page) return;
-    await loadContent(page, 'https://example.com/watch', '<video></video>');
-    await page.evaluate(() => {
-      document.documentElement.requestFullscreen = () => Promise.resolve();
-    });
+    await loadContent(page, 'https://www.youtube.com/watch?v=fs2', `
+      <div class="html5-video-player">
+        <video></video>
+        <button class="ytp-fullscreen-button">全画面</button>
+      </div>
+      <script>
+        ${FS_STUB}
+        window.__order = [];
+        var player = document.querySelector('.html5-video-player');
+        document.querySelector('.ytp-fullscreen-button').addEventListener('click', function () {
+          window.__order.push('yt-button'); /* click lands, nothing happens */
+        });
+        player.requestFullscreen = function () {
+          window.__order.push('player');
+          window.__enterFs(player);
+          return Promise.resolve();
+        };
+      </script>`);
     const res = await cmd(page, { command: 'toggleFullscreen' });
     assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.via, 'player');
+    assert.deepStrictEqual(await page.evaluate(() => window.__order), ['yt-button', 'player']);
+    assert.deepStrictEqual(res.attempts, [
+      { step: 'yt-button', ok: false }, { step: 'player', ok: true }
+    ]);
+    await page.close();
+  });
+
+  test('toggleFullscreen (YouTube): every attempt fails -> NAK fullscreen-denied with all attempts', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    await loadContent(page, 'https://www.youtube.com/watch?v=fs3', `
+      <div class="html5-video-player">
+        <video></video>
+        <button class="ytp-fullscreen-button">全画面</button>
+      </div>
+      <script>
+        ${FS_STUB}
+        var deny = function () { return Promise.reject(new DOMException('gesture required', 'NotAllowedError')); };
+        document.querySelector('.html5-video-player').requestFullscreen = deny;
+        document.querySelector('video').requestFullscreen = deny;
+      </script>`);
+    const res = await cmd(page, { command: 'toggleFullscreen' });
+    assert.strictEqual(res.ok, false);
+    assert.strictEqual(res.reason, 'fullscreen-denied');
+    assert.deepStrictEqual(res.attempts.map((a) => a.step), ['yt-button', 'player', 'video', 'key-f']);
+    assert.ok(res.attempts.every((a) => a.ok === false));
+    await page.close();
+  });
+
+  test('toggleFullscreen (generic): video requestFullscreen rejection -> NAK fullscreen-denied', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    await loadContent(page, 'https://example.com/watch', `
+      <video></video>
+      <script>
+        ${FS_STUB}
+        document.querySelector('video').requestFullscreen = function () {
+          return Promise.reject(new DOMException('gesture required', 'NotAllowedError'));
+        };
+      </script>`);
+    const res = await cmd(page, { command: 'toggleFullscreen' });
+    assert.deepStrictEqual([res.ok, res.reason], [false, 'fullscreen-denied']);
+    assert.deepStrictEqual(res.attempts, [{ step: 'video', ok: false }]);
+    await page.close();
+  });
+
+  test('toggleFullscreen: already in element fullscreen -> exits via exitFullscreen', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    await loadContent(page, 'https://example.com/watch', `
+      <video></video>
+      <script>
+        ${FS_STUB}
+        window.__fsEl = document.querySelector('video');
+        document.exitFullscreen = function () {
+          window.__fsEl = null;
+          document.dispatchEvent(new Event('fullscreenchange'));
+          return Promise.resolve();
+        };
+      </script>`);
+    const res = await cmd(page, { command: 'toggleFullscreen' });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.via, 'exit');
+    assert.strictEqual(await page.evaluate(() => document.fullscreenElement), null);
     await page.close();
   });
 }
