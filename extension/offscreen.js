@@ -37,7 +37,7 @@
     if (!msg) return;
     if (msg.kind === 'vr-peer-init') init(msg.peerId);
     if (msg.kind === 'vr-to-peer') {
-      lastState = msg.payload;
+      if (msg.payload && msg.payload.type === 'state') lastState = msg.payload;
       if (conn && conn.open) conn.send(msg.payload);
     }
   });

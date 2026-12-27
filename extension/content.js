@@ -110,36 +110,56 @@
     chrome.runtime.sendMessage({ kind: 'vr-state', payload: payload }, function () { void chrome.runtime.lastError; });
   }
 
+  var VIDEO_COMMANDS = ['play', 'pause', 'toggle', 'seekTo', 'seekBy', 'setVolume', 'toggleMute', 'setRate'];
+
+  /* Returns a result the background forwards to the phone as an ACK/NAK:
+     {ok:true, command} or {ok:false, command, reason}. */
   function execCommand(msg) {
     var v = pickVideo();
     var cmd = msg.command;
+    function ok() { return { ok: true, command: cmd, reason: '' }; }
+    function ng(reason) { return { ok: false, command: cmd, reason: reason }; }
+    if (VIDEO_COMMANDS.indexOf(cmd) >= 0 && !v) return ng('no-video');
+    var result;
     switch (cmd) {
-      case 'play': if (v) v.play(); break;
-      case 'pause': if (v) v.pause(); break;
-      case 'toggle': if (v) { v.paused ? v.play() : v.pause(); } break;
-      case 'seekTo': if (v && isFinite(msg.time)) v.currentTime = Math.max(0, msg.time); break;
-      case 'seekBy': if (v && isFinite(msg.delta)) v.currentTime = Math.max(0, (v.currentTime || 0) + msg.delta); break;
-      case 'setVolume': if (v) { v.volume = L.clampVolume(msg.volume); if (v.volume > 0) v.muted = false; } break;
-      case 'toggleMute': if (v) v.muted = !v.muted; break;
-      case 'setRate': if (v && isFinite(msg.rate)) v.playbackRate = msg.rate; break;
+      case 'play': { var p = v.play(); if (p && p.catch) p.catch(function () {}); result = ok(); break; }
+      case 'pause': v.pause(); result = ok(); break;
+      case 'toggle': if (v.paused) { var tp = v.play(); if (tp && tp.catch) tp.catch(function () {}); } else v.pause(); result = ok(); break;
+      case 'seekTo': if (isFinite(msg.time)) { v.currentTime = Math.max(0, msg.time); result = ok(); } else result = ng('bad-arg'); break;
+      case 'seekBy': if (isFinite(msg.delta)) { v.currentTime = Math.max(0, (v.currentTime || 0) + msg.delta); result = ok(); } else result = ng('bad-arg'); break;
+      case 'setVolume': v.volume = L.clampVolume(msg.volume); if (v.volume > 0) v.muted = false; result = ok(); break;
+      case 'toggleMute': v.muted = !v.muted; result = ok(); break;
+      case 'setRate': if (isFinite(msg.rate)) { v.playbackRate = msg.rate; result = ok(); } else result = ng('bad-arg'); break;
       case 'toggleFullscreen':
         if (document.fullscreenElement) document.exitFullscreen();
-        else document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+        else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+        result = ok();
         break;
-      case 'openUrl': if (L.isSafeOpenUrl(msg.url)) location.href = msg.url; break;
+      case 'openUrl':
+        if (L.isSafeOpenUrl(msg.url)) { location.href = msg.url; result = ok(); }
+        else result = ng('bad-url');
+        break;
       case 'selectCandidate': {
         var c = lastCandidates.filter(function (x) { return x.id === msg.id; })[0];
-        if (c && L.isSafeOpenUrl(c.url)) location.href = c.url;
+        if (c && L.isSafeOpenUrl(c.url)) { location.href = c.url; result = ok(); }
+        else result = ng('no-candidate');
         break;
       }
-      case 'next': isYouTube() ? ytNext() : (genericNext() || (lastCandidates.length && (location.href = lastCandidates[0].url)));
+      case 'next': {
+        var moved = isYouTube() ? ytNext() : (genericNext() || (lastCandidates.length && (location.href = lastCandidates[0].url)));
+        result = moved ? ok() : ng('no-next');
         break;
+      }
+      default: result = ng('unknown-command');
     }
-    setTimeout(function () { sendState(true); }, 150);
+    if (result.ok) setTimeout(function () { sendState(true); }, 150);
+    return result;
   }
 
-  chrome.runtime.onMessage.addListener(function (msg) {
-    if (msg && msg.kind === 'vr-command') execCommand(msg);
+  chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+    if (msg && msg.kind === 'vr-command') {
+      sendResponse(execCommand(msg));
+    }
   });
 
   setInterval(function () { sendState(false); }, 1000);

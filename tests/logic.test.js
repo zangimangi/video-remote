@@ -66,6 +66,63 @@ test('clampVolume / isSafeOpenUrl', () => {
   assert.ok(!L.isSafeOpenUrl('not a url'));
 });
 
+test('connectUrlForCode / codeFromUrl / extractCodeFromText', () => {
+  assert.strictEqual(L.connectUrlForCode('ABC234'), 'https://zangimangi.github.io/video-remote/?c=ABC234');
+  assert.strictEqual(L.codeFromUrl('?c=ABC234'), 'ABC234');
+  assert.strictEqual(L.codeFromUrl('?code=XYZ789'), 'XYZ789');
+  assert.strictEqual(L.codeFromUrl('https://zangimangi.github.io/video-remote/?c=ABC234'), 'ABC234');
+  assert.strictEqual(L.codeFromUrl('?c=ABO123'), ''); // invalid chars
+  assert.strictEqual(L.codeFromUrl('?x=1'), '');
+  assert.strictEqual(L.codeFromUrl(''), '');
+  assert.strictEqual(L.extractCodeFromText('https://zangimangi.github.io/video-remote/?c=ABC234'), 'ABC234');
+  assert.strictEqual(L.extractCodeFromText('ABC234'), 'ABC234');
+  assert.strictEqual(L.extractCodeFromText('not a code!!'), '');
+  assert.strictEqual(L.extractCodeFromText(''), '');
+});
+
+test('selectTarget: a tab without video never becomes / steals the target', () => {
+  const noVid = { tabId: 2, state: { hasVideo: false, playing: false, title: 'plain', url: 'https://a/' } };
+  assert.strictEqual(L.selectTarget(null, noVid, 100), null);
+  const cur = { tabId: 1, hasVideo: true, playing: false, title: 'v', url: 'https://v/', updatedAt: 50 };
+  assert.strictEqual(L.selectTarget(cur, noVid, 200), cur); // unchanged object
+});
+
+test('selectTarget: first video tab becomes target; same-tab updates refresh it', () => {
+  const inc = { tabId: 7, state: { hasVideo: true, playing: false, title: 'A', url: 'https://a/' } };
+  const t1 = L.selectTarget(null, inc, 100);
+  assert.strictEqual(t1.tabId, 7);
+  const t2 = L.selectTarget(t1, { tabId: 7, state: { hasVideo: true, playing: true, title: 'A2', url: 'https://a/' } }, 200);
+  assert.strictEqual(t2.tabId, 7);
+  assert.strictEqual(t2.playing, true);
+  assert.strictEqual(t2.title, 'A2');
+});
+
+test('selectTarget: playing beats paused; latest playing reporter wins', () => {
+  const paused = { tabId: 1, hasVideo: true, playing: false, title: '', url: '', updatedAt: 10 };
+  const playing2 = { tabId: 2, state: { hasVideo: true, playing: true, title: '', url: '' } };
+  const t = L.selectTarget(paused, playing2, 20);
+  assert.strictEqual(t.tabId, 2); // playing steals from paused
+  // paused reporter must not steal from the playing target
+  const paused3 = { tabId: 3, state: { hasVideo: true, playing: false, title: '', url: '' } };
+  assert.strictEqual(L.selectTarget(t, paused3, 30), t);
+  // a second playing tab (latest reporter) wins
+  const playing3 = { tabId: 3, state: { hasVideo: true, playing: true, title: '', url: '' } };
+  assert.strictEqual(L.selectTarget(t, playing3, 40).tabId, 3);
+  // with nothing playing, the latest video reporter wins
+  const pausedT = { tabId: 1, hasVideo: true, playing: false, title: '', url: '', updatedAt: 10 };
+  assert.strictEqual(L.selectTarget(pausedT, paused3, 50).tabId, 3);
+});
+
+test('clearTargetOnRemoved / shouldRelayState', () => {
+  const cur = { tabId: 5, hasVideo: true, playing: true, title: '', url: '', updatedAt: 1 };
+  assert.strictEqual(L.clearTargetOnRemoved(cur, 5), null);
+  assert.strictEqual(L.clearTargetOnRemoved(cur, 6), cur);
+  assert.strictEqual(L.clearTargetOnRemoved(null, 5), null);
+  assert.ok(L.shouldRelayState(cur, 5));
+  assert.ok(!L.shouldRelayState(cur, 6));
+  assert.ok(!L.shouldRelayState(null, 5));
+});
+
 // Mock-page check of content-script pure helpers against a fake DOM-ish link set
 test('generic candidate pipeline: href filter + dedupe (mock page data)', () => {
   const links = [

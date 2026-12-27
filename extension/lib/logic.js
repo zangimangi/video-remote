@@ -80,6 +80,76 @@
     return Math.min(1, Math.max(0, v));
   }
 
+  var REMOTE_ORIGIN = 'https://zangimangi.github.io/video-remote/';
+
+  function connectUrlForCode(code) {
+    return REMOTE_ORIGIN + '?c=' + normalizeCode(code);
+  }
+
+  /* Accepts a full URL or a '?...' search string; returns a valid code or ''. */
+  function codeFromUrl(input) {
+    var s = String(input || '');
+    var qi = s.indexOf('?');
+    if (qi < 0) {
+      if (s.indexOf('://') >= 0 || s.indexOf('=') < 0) return '';
+      qi = -1; // bare query string without '?'
+    }
+    var q = s.slice(qi + 1);
+    var hash = q.indexOf('#');
+    if (hash >= 0) q = q.slice(0, hash);
+    var pairs = q.split('&');
+    for (var i = 0; i < pairs.length; i++) {
+      var eq = pairs[i].indexOf('=');
+      if (eq < 0) continue;
+      var key = pairs[i].slice(0, eq);
+      if (key !== 'c' && key !== 'code') continue;
+      var val = '';
+      try { val = decodeURIComponent(pairs[i].slice(eq + 1)); } catch (e) { val = pairs[i].slice(eq + 1); }
+      if (isValidCode(val)) return normalizeCode(val);
+    }
+    return '';
+  }
+
+  /* QR scan result: a connect URL, or a bare code. Returns a valid code or ''. */
+  function extractCodeFromText(text) {
+    var t = String(text || '').trim();
+    if (!t) return '';
+    var fromUrl = codeFromUrl(t);
+    if (fromUrl) return fromUrl;
+    var c = normalizeCode(t);
+    return isValidCode(c) ? c : '';
+  }
+
+  /* ---- Target-tab selection ----
+     current:  {tabId, hasVideo, playing, title, url, updatedAt} | null
+     incoming: {tabId, state:{hasVideo, playing, title, url}}
+     A tab without a video never becomes / steals the target. A playing tab
+     beats a paused one; among equals the latest reporter wins. */
+  function selectTarget(current, incoming, now) {
+    if (!incoming || incoming.tabId == null || !incoming.state) return current || null;
+    var st = incoming.state;
+    if (!st.hasVideo) return current || null;
+    var desc = {
+      tabId: incoming.tabId, hasVideo: true, playing: !!st.playing,
+      title: st.title || '', url: st.url || '', updatedAt: now || 0
+    };
+    if (!current || !current.hasVideo) return desc;
+    if (current.tabId === incoming.tabId) return desc;
+    if (current.playing && !desc.playing) return current;
+    return desc;
+  }
+
+  function clearTargetOnRemoved(current, removedTabId) {
+    if (current && current.tabId === removedTabId) return null;
+    return current || null;
+  }
+
+  /* Relay a state to the phone only when it comes from the target tab.
+     (selectTarget runs first, so a hasVideo state with no target becomes it.) */
+  function shouldRelayState(current, senderTabId) {
+    return !!current && current.tabId === senderTabId;
+  }
+
   function isSafeOpenUrl(url) {
     try {
       var u = new URL(String(url || ''));
@@ -92,7 +162,11 @@
     generateCode: generateCode, normalizeCode: normalizeCode, isValidCode: isValidCode,
     peerIdForCode: peerIdForCode, isVideoLikeHref: isVideoLikeHref,
     dedupeCandidates: dedupeCandidates, findNextIndex: findNextIndex,
-    formatTime: formatTime, clampVolume: clampVolume, isSafeOpenUrl: isSafeOpenUrl
+    formatTime: formatTime, clampVolume: clampVolume, isSafeOpenUrl: isSafeOpenUrl,
+    REMOTE_ORIGIN: REMOTE_ORIGIN, connectUrlForCode: connectUrlForCode,
+    codeFromUrl: codeFromUrl, extractCodeFromText: extractCodeFromText,
+    selectTarget: selectTarget, clearTargetOnRemoved: clearTargetOnRemoved,
+    shouldRelayState: shouldRelayState
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

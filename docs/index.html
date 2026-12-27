@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=0.1.1">
+<link rel="stylesheet" href="style.css?v=0.2.0">
 </head>
 <body>
 
@@ -22,13 +22,14 @@
     <input id="codeInput" class="code-input" type="text" inputmode="text" autocomplete="off"
       autocapitalize="characters" maxlength="6" placeholder="ABC234" font-size="16px">
     <button id="connectBtn" class="big-btn">接続</button>
+    <button id="qrScanBtn" class="sub-btn">QRで接続</button>
     <p id="connectStatus" class="connect-status">未接続</p>
     <div id="installArea">
       <button id="installBtn" class="sub-btn" hidden>ホーム画面に追加</button>
       <p id="iosInstallHint" class="install-hint" hidden>共有ボタン →「ホーム画面に追加」でアプリとして使えます</p>
     </div>
   </div>
-  <p class="version">v0.1.1</p>
+  <p class="version">v0.2.0</p>
 </section>
 
 <!-- リモコン画面 -->
@@ -45,6 +46,7 @@
         <div class="lcd-title" id="nowTitle">—</div>
         <div class="lcd-meta"><span id="lcdSite">—</span><span id="lcdState">停止中</span></div>
       </div>
+      <p id="cmdStatus" class="cmd-status" hidden></p>
     </div>
 
     <div class="tab-pages">
@@ -133,11 +135,22 @@
       <button class="tab" data-tab="Url">URL</button>
     </nav>
   </div>
-  <p class="version">v0.1.1</p>
+  <p class="version">v0.2.0</p>
 </section>
 
+<!-- QRスキャナ -->
+<div id="qrModal" class="qr-modal" hidden>
+  <div class="qr-sheet">
+    <p class="connect-label">QRコードをカメラに写してください</p>
+    <video id="qrVideo" autoplay playsinline muted></video>
+    <canvas id="qrCanvas" hidden></canvas>
+    <p id="qrScanStatus" class="connect-status"></p>
+    <button id="qrCancelBtn" class="sub-btn">キャンセル</button>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="logic.js?v=0.1.1"></script>
-<script src="app.js?v=0.1.1"></script>
+<script src="logic.js?v=0.2.0"></script>
+<script src="app.js?v=0.2.0"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
-# Video Remote 仕様書 v0.1.1
+# Video Remote 仕様書 v0.2.0
 
-作成: 2026-12-27 / 状態: v0.1.1 実装済み
+作成: 2026-12-27 / 状態: v0.2.0 実装済み
 
 - リポジトリ: https://github.com/zangimangi/video-remote
 - 公開URL（GitHub Pages、docs/ 配信想定）: https://zangimangi.github.io/video-remote/
@@ -33,6 +33,20 @@ MacのChrome（モニター接続）で再生中の動画を、スマホのブ�
 - リモコン側はコード入力で接続。前回コードを localStorage キー `video-remote-v1` に保存し、次回入力欄へ復元する
 - メッセージ形式: JSON `{type: ...}`
 
+### QRコード接続（v0.2.0）
+
+- 拡張ポップアップにQRコードを表示。内容は `https://zangimangi.github.io/video-remote/?c=<CODE>`
+  - QR生成は同梱の qrcode-generator（Kazuhiko Arase、MIT）を使い、外部CDNに依存しない
+- スマホ側は起動時に `?c=` / `?code=` パラメータがあればコード欄へセットして自動接続し、`history.replaceState` でパラメータを消す
+- 接続画面の「QRで接続」ボタンでアプリ内スキャナを開く（getUserMedia、BarcodeDetector 優先、なければ jsQR をCDNから動的読み込み）。キャンセル可。カメラ権限拒否時はその旨を表示
+- 注意: iPhone標準カメラで読むとSafariで開く（iOSの仕様でホーム画面PWAは開けない）。その場合はSafari版が自動接続する。PWA内で自動接続する本命経路はアプリ内スキャナ
+
+### コマンドのACK/NAK（v0.2.0）
+
+- content script はコマンド実行結果 `{ok, command, reason}` を返す（reason例: `no-video` / `unknown-command` / `no-candidate` / `no-next` / `bad-url`）
+- background は結果を `{type:'ack', ok, command, reason}` としてスマホへ中継。対象タブなし（`no-target`）・タブ送信失敗（`send-failed`、content script 未注入のタブへは scripting で注入して1回再試行）の場合もNAKを返す
+- スマホ側はコマンド送信後2秒以内にACKが来なければ「Mac側に届きませんでした」を小さく表示。NAK時は「Mac側で実行できませんでした（理由）」を表示。ACK（ok）で通常表示に戻る
+
 ### 状態（拡張 → リモコン）
 
 `{type:'state', state:{...}, candidates:[...]}` を1秒間隔＋変化時に送信。
@@ -64,7 +78,18 @@ candidates: `{id, title, thumb, durationText, url, kind}` 最大20件
 ## 拡張の内部構成
 
 - `content.js`: 各ページで対象video特定・状態送信・コマンド実行・アダプタ
-- `background.js`（Service Worker）: コード生成/保存、offscreen管理、対象タブ（最後に状態を送ったタブ）の保持、メッセージ中継
+- `background.js`（Service Worker）: コード生成/保存、offscreen管理、対象タブ選択（下記）、メッセージ中継、ACK/NAK中継
+
+### 対象タブ選択（v0.2.0、`logic.js` の `selectTarget`）
+
+全タブの content script が状態を送るため、単純な「最後の送信者」では動画のないタブが対象になってしまう（v0.1.x のボタン無反応の原因）。ルール:
+
+- `hasVideo` が false のタブは対象にならない・既存対象を奪わない
+- 再生中（playing）のタブを最優先。複数あれば最後に再生状態を送ったもの
+- 再生中がなければ、動画のあるタブのうち最後に状態を送ったもの
+- 対象タブが閉じられたら対象をクリアし、storage の `vr-target` も消す
+- Service Worker 再起動に備え、対象タブIDは storage の `vr-target` から復元してからコマンドを送る
+- スマホへ中継する状態は対象タブからのものだけ（対象未定の間は hasVideo の状態のみ中継可）
 - `offscreen.js`: PeerJSホスト。Peer接続を保持し、状態/コマンドを中継（Service WorkerはWebRTCを直接扱えないため）
 - `popup`: コード・接続状態・対象タブ表示
 
@@ -103,7 +128,8 @@ candidates: `{id, title, thumb, durationText, url, kind}` 最大20件
   - 速度切替: 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2
   - 接続状態表示、切断（切断後は自動再接続を試みる）
 - 候補一覧とURL入力はタブ切替パネル（リモコン／候補／URL）に置き、本体の世界観を壊さない
-- 最下部に小さくバージョン表示（v0.1.1）
+- 最下部に小さくバージョン表示（v0.2.0）
+- コマンド未達／実行不可のときは LCD 下に小さくステータス表示（ACK/NAKフィードバック）
 
 ## PWA（ホーム画面に保存して使う前提）
 
@@ -123,8 +149,18 @@ candidates: `{id, title, thumb, durationText, url, kind}` 最大20件
 
 - リモコン側の CSS/JS 参照に `?v=` を付け、更新時はバージョンを上げる（例 `app.js?v=0.1.0`）。表示バージョンと揃える。
 
+## 今後の予定 v0.3.0（ユーザー承認済み・未実装）
+
+ユーザーが「それでOK」と承認済み（2026-12-27）。実装は v0.2.0 完了後に別途着手する。v0.2.0 には入れない。
+
+1. **動画選択専用の十字キー移動**: 上下左右でページ内の動画候補／サムネイル間を移動し、決定で再生する。Mac画面側に選択中のハイライトを表示する
+   - 現行の十字配置（上=音量＋ / 下=音量− / 左=−10秒 / 右=+10秒）と競合するため、**「選択モード」切替方式**で設計する想定（リモコン側でモードを切り替え、十字キーの役割が変わる）
+2. **ページを戻るボタン**: Mac側タブの `history.back` を実行するボタンを追加
+3. **サービスホームボタン**: 各動画サービスのロゴ（ボタン）を押すと、そのサービスのホームに戻る機能
+   - サービス初期セット（確定）: **YouTube / Netflix / Prime Video / Disney+ / U-NEXT / ABEMA / TVer / Hulu**
+
 ## 制約・未確認
 
 - 対称NAT同士など環境によっては PeerJS の P2P が成立しない場合がある
 - Netflix等のDRMサイトでは、サイト側の仕様によりDOM操作が効かない場合がある（回避はしない）
-- 実機2台でのPeerJS接続、実サイト（YouTube等）での動作は v0.1.1 時点で未確認
+- 実機2台でのPeerJS接続、実サイト（YouTube等）での動作、ボタン動作・QR接続は v0.2.0 時点で未確認
