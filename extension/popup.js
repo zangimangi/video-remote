@@ -27,13 +27,16 @@ function drawQr(code) {
   } catch (e) { /* QR is a convenience; the code text stays usable */ }
 }
 
-/* Which page-side attempt won (v0.5.4: site-native fullscreen). */
+/* Which attempt won (v0.5.5: YouTube is the 'f' key -- trusted CDP
+   input via chrome.debugger first, synthetic key events as the
+   fallback; generic sites use their own button / the video). */
 var FS_VIA = {
-  'yt-button': 'YouTubeの全画面ボタンで成功',
-  'site-button': 'ページの全画面ボタンで成功',
-  'player': 'プレーヤーの全画面で成功',
-  'video': '動画の全画面で成功',
+  'debugger-key-f': 'キー操作（f）で成功',
+  'debugger-key-f-exit': 'キー操作（f）で全画面を終了',
   'key-f': 'キー操作（f）で成功',
+  'key-f-exit': 'キー操作（f）で全画面を終了',
+  'site-button': 'ページの全画面ボタンで成功',
+  'video': '動画の全画面で成功',
   'exit-button': '全画面を終了',
   'exit': '全画面を終了'
 };
@@ -58,9 +61,9 @@ function render() {
     document.getElementById('remote').textContent = r['vr-remote-connected'] ? 'リモコン接続済み' : '';
     var t = r['vr-target'];
     document.getElementById('target').textContent = t ? ('対象: ' + (t.title || t.url || '')) : '対象タブ: 未検出（動画ページを開いてください）';
-    /* Last fullscreen attempt (diagnostics): which page-side
-       attempt succeeded / why it failed, recorded by the
-       background (v0.5.4: site-native fullscreen only). */
+    /* Last fullscreen attempt (diagnostics): which attempt
+       succeeded / why it failed, recorded by the background
+       (v0.5.5: site-native fullscreen only). */
     var fsEl = document.getElementById('fsresult');
     if (fsEl) {
       var fs = r['vr-last-fullscreen'];

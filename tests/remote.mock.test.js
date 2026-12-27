@@ -2,10 +2,11 @@
 /* Mock tests for the phone-side remote UI (docs/app.js) in headless
    Chromium (playwright-core), with PeerJS replaced by a stub.
    Covers v0.5.1: no selection-mode button, the pad always navigates.
-   Covers v0.5.4: the pad is a plain blank ring (no direction glyphs,
-   no highlight color change) and the center button always displays
-   play/pause -- only its ACTION becomes "select" while a highlight
-   is up. */
+   Covers v0.5.4: no highlight color change on the pad, and the
+   center button always displays play/pause -- only its ACTION
+   becomes "select" while a highlight is up.
+   Covers v0.5.5: the ring directions carry a single "◀" glyph each,
+   rotated per direction; the LCD names pre-playback service screens. */
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
@@ -94,7 +95,7 @@ if (!pw) {
   });
   test.after(async () => { if (browser) await browser.close(); });
 
-  test('v0.5.4: blank ring, no glyphs; center display is always play/pause, action follows highlight', async (t) => {
+  test('v0.5.4: center display is always play/pause, action follows highlight', async (t) => {
     if (!browser) { t.skip('chromium launch failed'); return; }
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await loadRemote(page);
@@ -107,8 +108,9 @@ if (!pw) {
     assert.strictEqual(await page.isVisible('#upBtn'), true);
     assert.strictEqual(await page.isVisible('#downBtn'), true);
 
-    /* v0.5.4: the ring is plain -- no direction glyphs anywhere on
-       the pad, and there is no "select" (check) icon at all. */
+    /* v0.5.4: no "select" (check) icon anywhere -- the center never
+       switches its display. (Direction glyphs are text "◀" spans
+       since v0.5.5, not svg; see the glyph test below.) */
     assert.strictEqual(await page.evaluate(() => document.querySelectorAll('#padBox svg').length), 2); // center play+pause only
     assert.strictEqual(await page.evaluate(() => document.querySelectorAll('#padBox .pad-dir svg').length), 0);
     assert.strictEqual(await page.evaluate(() => document.getElementById('iconOk')), null);
@@ -150,6 +152,67 @@ if (!pw) {
     await page.click('#toggleBtn');
     assert.deepStrictEqual(await sentCommands(page), ['navMove:right', 'navSelect', 'toggle']);
     await ack(page, 'toggle');
+    await page.close();
+  });
+
+  test('v0.5.5: pad directions show one "◀" glyph each, rotated to point their way', async (t) => {
+    if (!browser) { t.skip('chromium launch failed'); return; }
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await loadRemote(page);
+    const arrows = await page.evaluate(() => {
+      function angleOf(el) {
+        const tr = getComputedStyle(el).transform;
+        if (!tr || tr === 'none') return 0;
+        const m = tr.match(/matrix\(([^)]+)\)/);
+        if (!m) return null;
+        const parts = m[1].split(',').map(Number);
+        return Math.round(Math.atan2(parts[1], parts[0]) * 180 / Math.PI);
+      }
+      const out = {};
+      ['up', 'down', 'left', 'right'].forEach((d) => {
+        const span = document.querySelector('#padBox .arrow-' + d);
+        out[d] = span ? { text: span.textContent, angle: angleOf(span) } : null;
+      });
+      return out;
+    });
+    /* One glyph kind only, everywhere the same character. */
+    for (const d of ['up', 'down', 'left', 'right']) {
+      assert.ok(arrows[d], 'missing arrow for ' + d);
+      assert.strictEqual(arrows[d].text, '◀', d + ' glyph');
+    }
+    /* "◀" points left at 0deg: left=0, right=180, up=90, down=-90. */
+    assert.strictEqual(arrows.left.angle, 0);
+    assert.strictEqual(Math.abs(arrows.right.angle), 180);
+    assert.strictEqual(arrows.up.angle, 90);
+    assert.strictEqual(arrows.down.angle, -90);
+    await page.close();
+  });
+
+  test('v0.5.5: LCD names a pre-playback service screen instead of looking disconnected', async (t) => {
+    if (!browser) { t.skip('chromium launch failed'); return; }
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await loadRemote(page);
+    /* Netflix profile picker: no video, but a known service. */
+    await pushState(page, {
+      title: 'Netflix', url: 'https://www.netflix.com/browse', site: 'generic',
+      serviceId: 'netflix', hasVideo: false, playing: false, currentTime: 0, duration: 0
+    });
+    const lcd = await page.textContent('#lcdState');
+    assert.ok(lcd.indexOf('Netflix') !== -1 && lcd.indexOf('再生前') !== -1, 'lcd: ' + lcd);
+    /* A highlight on that screen still reads as a selection. */
+    await pushState(page, {
+      title: 'Netflix', url: 'https://www.netflix.com/browse', site: 'generic',
+      serviceId: 'netflix', hasVideo: false, playing: false, currentTime: 0, duration: 0,
+      navActive: true, navTitle: 'Hanako'
+    });
+    assert.strictEqual(await page.textContent('#lcdState'), '選択中: Hanako');
+    /* A page with neither video nor service keeps the plain label. */
+    await pushState(page, {
+      title: 'Plain', url: 'https://example.com/', site: 'generic',
+      serviceId: null, hasVideo: false, playing: false, currentTime: 0, duration: 0,
+      navActive: false, navTitle: ''
+    });
+    assert.strictEqual(await page.textContent('#lcdState'), '動画なし');
     await page.close();
   });
 

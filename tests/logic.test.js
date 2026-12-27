@@ -87,6 +87,36 @@ test('selectTarget: a tab without video never becomes / steals the target', () =
   assert.strictEqual(L.selectTarget(cur, noVid, 200), cur); // unchanged object
 });
 
+test('selectTarget (v0.5.5): a video-less SERVICE tab (profile picker) can become the target', () => {
+  const nfProfile = { tabId: 2, state: { hasVideo: false, playing: false, title: 'Netflix', url: 'https://www.netflix.com/browse' } };
+  const t = L.selectTarget(null, nfProfile, 100);
+  assert.strictEqual(t.tabId, 2);
+  assert.strictEqual(t.hasVideo, false);
+  assert.strictEqual(t.playing, false);
+  // same-tab refresh keeps it (and picks up the video when playback starts)
+  const t2 = L.selectTarget(t, { tabId: 2, state: { hasVideo: true, playing: true, title: 'NF Movie', url: 'https://www.netflix.com/watch/1' } }, 200);
+  assert.strictEqual(t2.tabId, 2);
+  assert.strictEqual(t2.hasVideo, true);
+  // a non-service video-less tab still never becomes the target
+  const plain = { tabId: 3, state: { hasVideo: false, playing: false, title: 'x', url: 'https://example.com/' } };
+  assert.strictEqual(L.selectTarget(null, plain, 300), null);
+});
+
+test('selectTarget (v0.5.5): a video-less service tab never steals from a video tab', () => {
+  const nfProfile = { tabId: 2, state: { hasVideo: false, playing: false, title: 'Netflix', url: 'https://www.netflix.com/browse' } };
+  const pausedVid = { tabId: 1, hasVideo: true, playing: false, title: 'v', url: 'https://www.youtube.com/watch?v=1', updatedAt: 50 };
+  assert.strictEqual(L.selectTarget(pausedVid, nfProfile, 200), pausedVid);
+  const playingVid = { tabId: 1, hasVideo: true, playing: true, title: 'v', url: 'https://www.youtube.com/watch?v=1', updatedAt: 50 };
+  assert.strictEqual(L.selectTarget(playingVid, nfProfile, 200), playingVid);
+  // but a video tab DOES take over from a video-less service target
+  const nfTarget = { tabId: 2, hasVideo: false, playing: false, title: 'Netflix', url: 'https://www.netflix.com/browse', updatedAt: 60 };
+  const vidInc = { tabId: 1, state: { hasVideo: true, playing: false, title: 'v', url: 'https://www.youtube.com/watch?v=1' } };
+  assert.strictEqual(L.selectTarget(nfTarget, vidInc, 300).tabId, 1);
+  // among video-less service tabs, the latest reporter wins
+  const dzProfile = { tabId: 4, state: { hasVideo: false, playing: false, title: 'Disney+', url: 'https://www.disneyplus.com/home' } };
+  assert.strictEqual(L.selectTarget(nfTarget, dzProfile, 400).tabId, 4);
+});
+
 test('selectTarget: first video tab becomes target; same-tab updates refresh it', () => {
   const inc = { tabId: 7, state: { hasVideo: true, playing: false, title: 'A', url: 'https://a/' } };
   const t1 = L.selectTarget(null, inc, 100);

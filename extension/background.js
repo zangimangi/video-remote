@@ -79,7 +79,7 @@ function persistTarget() {
   return chrome.storage.local.set({
     'vr-target': {
       tabId: target.tabId, title: target.title || '', url: target.url || '',
-      playing: !!target.playing, hasVideo: true
+      playing: !!target.playing, hasVideo: !!target.hasVideo
     }
   });
 }
@@ -136,7 +136,7 @@ function resolveTargetTabId() {
     if (!t || t.tabId == null) return null;
     return chrome.tabs.get(t.tabId).then(function () {
       target = {
-        tabId: t.tabId, hasVideo: true, playing: !!t.playing,
+        tabId: t.tabId, hasVideo: !!t.hasVideo, playing: !!t.playing,
         title: t.title || '', url: t.url || '', updatedAt: Date.now()
       };
       return t.tabId;
@@ -267,13 +267,23 @@ function forwardCommand(payload) {
   });
 }
 
-/* Fullscreen (v0.5.4): site-native only. The command is delivered
-   to the content script, which drives the PAGE's own fullscreen
-   (YouTube's player fullscreen button and friends -- see content.js).
-   The v0.5.2 window toggle via chrome.windows.update is abolished:
-   the user decided fullscreen means the site's fullscreen display.
-   There is no window fallback; when every page-side attempt fails
-   the phone gets a NAK 'fullscreen-denied' with guidance.
+/* Fullscreen (v0.5.4): site-native only. The command drives the
+   PAGE's own fullscreen (see content.js). The v0.5.2 window toggle
+   via chrome.windows.update is abolished: the user decided
+   fullscreen means the site's fullscreen display. There is no
+   window fallback; when every page-side attempt fails the phone
+   gets a NAK 'fullscreen-denied' with guidance.
+   YouTube (v0.5.5): the toggle is the 'f' key. A synthetic key
+   event from a content script is untrusted and carries no user
+   activation, which matches the real-machine symptom (fullscreen
+   denied unless the page was clicked recently). So the FIRST
+   route sends the same 'f' as trusted input through
+   chrome.debugger (CDP Input.dispatchKeyEvent), attached only to
+   the target tab and detached immediately after the key is sent.
+   The flip is verified against the page's real fullscreen state
+   (queryState before/after); if the debugger route is unavailable
+   or does not flip the state, the content script's synthetic 'f'
+   is the fallback.
    Every outcome is recorded to storage 'vr-last-fullscreen' (the
    popup shows it) and logged to the background console, and an
    ACK/NAK is always returned -- never silence. */
@@ -283,8 +293,104 @@ function recordFullscreenResult(result) {
   chrome.storage.local.set({ 'vr-last-fullscreen': result });
 }
 
+function debuggerAvailable() {
+  return !!(chrome.debugger && chrome.debugger.attach &&
+    chrome.debugger.sendCommand && chrome.debugger.detach);
+}
+
+/* Attach the debugger to the tab, send 'f' keyDown/keyUp as CDP
+   input, and ALWAYS detach right away (also on failure). The
+   browser shows its "debugging this browser" bar only while
+   attached. Resolves true when the input was sent. */
+function debuggerSendKeyF(tabId) {
+  if (!debuggerAvailable()) return Promise.resolve(false);
+  var target = { tabId: tabId };
+  var ev = { key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70, nativeVirtualKeyCode: 70 };
+  function detach() {
+    return chrome.debugger.detach(target).catch(function () {});
+  }
+  return chrome.debugger.attach(target, '1.3').then(function () {
+    return chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent',
+      Object.assign({ type: 'keyDown' }, ev))
+      .then(function () {
+        return chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent',
+          Object.assign({ type: 'keyUp' }, ev));
+      })
+      .then(function () { return detach(); })
+      .then(function () { return true; }, function () { return detach().then(function () { return false; }); });
+  }).catch(function () { return false; });
+}
+
+/* The page's real fullscreen state via the content script, or null
+   when it cannot be read. */
+function queryTabFullscreen(tabId) {
+  return deliverCommand(tabId, { kind: 'vr-command', command: 'queryState' }).then(function (res) {
+    if (res && res.state && typeof res.state.fullscreen === 'boolean') return res.state.fullscreen;
+    return null;
+  });
+}
+
+function waitForFsFlip(tabId, before, tries) {
+  return new Promise(function (resolve) { setTimeout(resolve, 200); }).then(function () {
+    return queryTabFullscreen(tabId).then(function (now) {
+      if (now !== null && now !== before) return true;
+      if (tries >= 3) return false;
+      return waitForFsFlip(tabId, before, tries + 1);
+    });
+  });
+}
+
+/* Deliver toggleFullscreen to the content script and finish the
+   command (record + ACK/NAK). priorAttempts are prepended to the
+   recorded attempts (e.g. a failed debugger attempt on YouTube). */
+function deliverFsToContent(tabId, ack, priorAttempts) {
+  deliverCommand(tabId, { kind: 'vr-command', command: 'toggleFullscreen' }).then(function (res) {
+    if (!res) {
+      recordFullscreenResult({ ok: false, via: null, reason: 'send-failed', attempts: priorAttempts });
+      ack(false, 'send-failed');
+      return;
+    }
+    var attempts = priorAttempts.concat(res.attempts || []);
+    if (res.ok) {
+      recordFullscreenResult({ ok: true, via: res.via || '', reason: '', attempts: attempts });
+      ack(true);
+      return;
+    }
+    var reason = res.reason || 'fullscreen-denied';
+    recordFullscreenResult({ ok: false, via: res.via || null, reason: reason, attempts: attempts });
+    ack(false, reason);
+  });
+}
+
+function handleYouTubeFullscreen(tabId, ack) {
+  queryTabFullscreen(tabId).then(function (before) {
+    if (before === null || !debuggerAvailable()) {
+      /* State unreadable or no debugger: straight to the content
+         script's synthetic 'f'. */
+      deliverFsToContent(tabId, ack, []);
+      return;
+    }
+    debuggerSendKeyF(tabId).then(function (sent) {
+      if (!sent) {
+        deliverFsToContent(tabId, ack, [{ step: 'debugger-key-f', ok: false }]);
+        return;
+      }
+      waitForFsFlip(tabId, before, 0).then(function (flipped) {
+        if (flipped) {
+          recordFullscreenResult({
+            ok: true, via: before ? 'debugger-key-f-exit' : 'debugger-key-f',
+            reason: '', attempts: [{ step: 'debugger-key-f', ok: true }]
+          });
+          ack(true);
+          return;
+        }
+        deliverFsToContent(tabId, ack, [{ step: 'debugger-key-f', ok: false }]);
+      });
+    });
+  });
+}
+
 function handleFullscreenCommand(payload) {
-  var cmdMsg = cmdMessage(payload);
   function ack(ok, reason) {
     sendAck({ type: 'ack', ok: ok, command: 'toggleFullscreen', reason: reason || '' });
   }
@@ -294,21 +400,11 @@ function handleFullscreenCommand(payload) {
       ack(false, 'no-target');
       return;
     }
-    deliverCommand(tabId, cmdMsg).then(function (res) {
-      if (!res) {
-        recordFullscreenResult({ ok: false, via: null, reason: 'send-failed', attempts: [] });
-        ack(false, 'send-failed');
-        return;
-      }
-      if (res.ok) {
-        recordFullscreenResult({ ok: true, via: res.via || '', reason: '', attempts: res.attempts || [] });
-        ack(true);
-        return;
-      }
-      var reason = res.reason || 'fullscreen-denied';
-      recordFullscreenResult({ ok: false, via: res.via || null, reason: reason, attempts: res.attempts || [] });
-      ack(false, reason);
-    });
+    chrome.tabs.get(tabId).then(function (tab) {
+      var svc = L.serviceForUrl((tab && tab.url) || '');
+      if (svc && svc.id === 'youtube') { handleYouTubeFullscreen(tabId, ack); return; }
+      deliverFsToContent(tabId, ack, []);
+    }).catch(function () { deliverFsToContent(tabId, ack, []); });
   });
 }
 

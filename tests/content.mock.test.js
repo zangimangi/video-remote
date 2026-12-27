@@ -3,6 +3,7 @@
    (playwright-core). Skipped when playwright-core is not installed. */
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
 const path = require('node:path');
 
 let pw = null;
@@ -272,7 +273,7 @@ if (!pw) {
     await page.close();
   });
 
-  /* ---------- v0.5.4: site-native fullscreen ----------
+  /* ---------- v0.5.4/v0.5.5: site-native fullscreen ----------
      document.fullscreenElement is faked with a defineProperty stub
      so the mock page can play the role of the site's own fullscreen
      machinery (button clicks / requestFullscreen that "work"). */
@@ -288,63 +289,65 @@ if (!pw) {
     };
   `;
 
-  test('toggleFullscreen (YouTube): the player fullscreen button is tried first and wins', async (t) => {
-    const page = await pageOrSkip(t); if (!page) return;
-    await loadContent(page, 'https://www.youtube.com/watch?v=fs1', `
+  /* ---------- v0.5.5: YouTube fullscreen is the 'f' key ----------
+     The mock page plays YouTube: a keydown handler on the document
+     toggles the (stubbed) fullscreen when it receives 'f', exactly
+     like the real player's shortcut. The content side must send
+     keydown -> keypress -> keyup with key/code/keyCode set, and
+     judge the result by document.fullscreenElement. */
+
+  const YT_F_PAGE = `
       <div class="html5-video-player">
         <video></video>
         <button class="ytp-fullscreen-button">全画面</button>
       </div>
       <script>
         ${FS_STUB}
-        window.__order = [];
+        window.__keys = [];
         var player = document.querySelector('.html5-video-player');
-        document.querySelector('.ytp-fullscreen-button').addEventListener('click', function () {
-          window.__order.push('yt-button');
-          window.__enterFs(player);
+        ['keydown', 'keypress', 'keyup'].forEach(function (type) {
+          document.addEventListener(type, function (e) {
+            window.__keys.push({ type: e.type, key: e.key, code: e.code, keyCode: e.keyCode, trusted: e.isTrusted });
+            if (type === 'keydown' && e.key === 'f') {
+              if (window.__fsEl) {
+                window.__fsEl = null;
+                document.dispatchEvent(new Event('fullscreenchange'));
+              } else {
+                window.__enterFs(player);
+              }
+            }
+          });
         });
-        player.requestFullscreen = function () { window.__order.push('player'); return Promise.resolve(); };
-      </script>`);
-    const res = await cmd(page, { command: 'toggleFullscreen' });
-    assert.strictEqual(res.ok, true);
-    assert.strictEqual(res.via, 'yt-button');
-    assert.deepStrictEqual(res.attempts, [{ step: 'yt-button', ok: true }]);
-    /* The player requestFullscreen fallback was NOT needed. */
-    assert.deepStrictEqual(await page.evaluate(() => window.__order), ['yt-button']);
-    await page.close();
-  });
+      </script>`;
 
-  test('toggleFullscreen (YouTube): button does nothing -> player requestFullscreen is next', async (t) => {
+  test('toggleFullscreen (YouTube, v0.5.5): the f key toggles fullscreen on and off', async (t) => {
     const page = await pageOrSkip(t); if (!page) return;
-    await loadContent(page, 'https://www.youtube.com/watch?v=fs2', `
-      <div class="html5-video-player">
-        <video></video>
-        <button class="ytp-fullscreen-button">全画面</button>
-      </div>
-      <script>
-        ${FS_STUB}
-        window.__order = [];
-        var player = document.querySelector('.html5-video-player');
-        document.querySelector('.ytp-fullscreen-button').addEventListener('click', function () {
-          window.__order.push('yt-button'); /* click lands, nothing happens */
-        });
-        player.requestFullscreen = function () {
-          window.__order.push('player');
-          window.__enterFs(player);
-          return Promise.resolve();
-        };
-      </script>`);
-    const res = await cmd(page, { command: 'toggleFullscreen' });
+    await loadContent(page, 'https://www.youtube.com/watch?v=fs1', YT_F_PAGE);
+    let res = await cmd(page, { command: 'toggleFullscreen' });
     assert.strictEqual(res.ok, true);
-    assert.strictEqual(res.via, 'player');
-    assert.deepStrictEqual(await page.evaluate(() => window.__order), ['yt-button', 'player']);
-    assert.deepStrictEqual(res.attempts, [
-      { step: 'yt-button', ok: false }, { step: 'player', ok: true }
-    ]);
+    assert.strictEqual(res.via, 'key-f');
+    assert.deepStrictEqual(res.attempts, [{ step: 'key-f', ok: true }]);
+    assert.strictEqual(await page.evaluate(() => !!document.fullscreenElement), true);
+    /* The full key sequence arrived, with the properties YouTube's
+       handler reads. (isTrusted is false for synthetic events --
+       that is exactly why the background tries the trusted CDP
+       route first; see background.test.js.) */
+    const keys = await page.evaluate(() => window.__keys);
+    assert.deepStrictEqual(keys.map((k) => k.type), ['keydown', 'keypress', 'keyup']);
+    assert.deepStrictEqual(keys.map((k) => k.key), ['f', 'f', 'f']);
+    assert.deepStrictEqual(keys.map((k) => k.code), ['KeyF', 'KeyF', 'KeyF']);
+    assert.deepStrictEqual(keys.map((k) => k.keyCode), [70, 70, 70]);
+    assert.deepStrictEqual(keys.map((k) => k.trusted), [false, false, false]);
+
+    /* Second press: f toggles back out. */
+    res = await cmd(page, { command: 'toggleFullscreen' });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.via, 'key-f-exit');
+    assert.strictEqual(await page.evaluate(() => !!document.fullscreenElement), false);
     await page.close();
   });
 
-  test('toggleFullscreen (YouTube): every attempt fails -> NAK fullscreen-denied with all attempts', async (t) => {
+  test('toggleFullscreen (YouTube, v0.5.5): f does nothing -> NAK fullscreen-denied, no other route tried', async (t) => {
     const page = await pageOrSkip(t); if (!page) return;
     await loadContent(page, 'https://www.youtube.com/watch?v=fs3', `
       <div class="html5-video-player">
@@ -353,15 +356,23 @@ if (!pw) {
       </div>
       <script>
         ${FS_STUB}
-        var deny = function () { return Promise.reject(new DOMException('gesture required', 'NotAllowedError')); };
-        document.querySelector('.html5-video-player').requestFullscreen = deny;
-        document.querySelector('video').requestFullscreen = deny;
+        window.__fsCalls = [];
+        document.querySelector('.html5-video-player').requestFullscreen = function () {
+          window.__fsCalls.push('player'); return Promise.resolve();
+        };
+        document.querySelector('video').requestFullscreen = function () {
+          window.__fsCalls.push('video'); return Promise.resolve();
+        };
+        document.querySelector('.ytp-fullscreen-button').addEventListener('click', function () {
+          window.__fsCalls.push('yt-button');
+        });
       </script>`);
     const res = await cmd(page, { command: 'toggleFullscreen' });
     assert.strictEqual(res.ok, false);
     assert.strictEqual(res.reason, 'fullscreen-denied');
-    assert.deepStrictEqual(res.attempts.map((a) => a.step), ['yt-button', 'player', 'video', 'key-f']);
-    assert.ok(res.attempts.every((a) => a.ok === false));
+    assert.deepStrictEqual(res.attempts, [{ step: 'key-f', ok: false }]);
+    /* The v0.5.4 routes (button / player / video) are NOT tried any more. */
+    assert.deepStrictEqual(await page.evaluate(() => window.__fsCalls), []);
     await page.close();
   });
 
@@ -378,6 +389,131 @@ if (!pw) {
     const res = await cmd(page, { command: 'toggleFullscreen' });
     assert.deepStrictEqual([res.ok, res.reason], [false, 'fullscreen-denied']);
     assert.deepStrictEqual(res.attempts, [{ step: 'video', ok: false }]);
+    await page.close();
+  });
+
+  /* ---------- v0.5.5: pre-playback service screens (Netflix profile picker) ----------
+     A multi-page loader: the chrome stub + logic + content are
+     re-injected on every navigation (addInitScript), so a profile
+     click that navigates to a watch page keeps the content script,
+     like the real extension. */
+  async function loadSite(page, pages, startUrl) {
+    await page.route('**/*', (route) => {
+      const u = route.request().url();
+      for (const key of Object.keys(pages)) {
+        if (u === key) {
+          route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: '<meta charset="utf-8">' + pages[key] });
+          return;
+        }
+      }
+      route.fulfill({ status: 200, contentType: 'text/plain', body: '' });
+    });
+    await page.addInitScript(CHROME_STUB);
+    await page.addInitScript({ path: path.join(EXT, 'lib', 'logic.js') });
+    await page.addInitScript({ path: path.join(EXT, 'content.js') });
+    await page.goto(startUrl, { waitUntil: 'load' });
+    await page.waitForFunction(() => !!window.__listener);
+  }
+
+  const PROFILE_PAGE = `
+      <style>
+        .profile{display:inline-block;width:130px;height:170px;margin:10px;background:#333;color:#fff;text-align:center;vertical-align:top}
+        .profile img{width:130px;height:130px;display:block}
+        .pname{display:block;padding-top:8px}
+      </style>
+      <h1>誰が視聴しますか？</h1>
+      <div id="profiles">
+        <div class="profile" role="button" tabindex="0" data-name="Taro"><img alt=""><span class="pname">Taro</span></div>
+        <div class="profile" role="button" tabindex="0" data-name="Hanako"><img alt=""><span class="pname">Hanako</span></div>
+        <div class="profile" role="button" tabindex="0" data-name="Kids"><img alt=""><span class="pname">Kids</span></div>
+      </div>
+      <script>
+        window.__clicks = [];
+        document.querySelectorAll('.profile').forEach(function (el) {
+          el.addEventListener('click', function () { window.__clicks.push(el.getAttribute('data-name')); });
+        });
+      </script>`;
+
+  function lastState(page) {
+    return page.evaluate(() => {
+      const s = window.__states[window.__states.length - 1];
+      return s && s.payload ? s.payload.state : null;
+    });
+  }
+
+  test('profile picker (no <video>): state reports the service; highlight + select work via the clickable fallback', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    await loadSite(page, { 'https://www.netflix.com/browse': PROFILE_PAGE }, 'https://www.netflix.com/browse');
+    await page.waitForFunction(() => {
+      const s = window.__states[window.__states.length - 1];
+      return s && s.payload && s.payload.state.serviceId === 'netflix';
+    }, null, { timeout: 5000 });
+    const st = await lastState(page);
+    assert.strictEqual(st.hasVideo, false);
+    assert.strictEqual(st.serviceId, 'netflix');
+
+    const hlName = () => page.evaluate(() => {
+      const el = document.querySelector('.vr-nav-highlight');
+      return el ? el.getAttribute('data-name') : null;
+    });
+    /* First press: highlight starts on the first profile AND moves right. */
+    let res = await cmd(page, { command: 'navMove', dir: 'right' });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(await hlName(), 'Hanako');
+    await page.waitForFunction(() => {
+      const s = window.__states[window.__states.length - 1];
+      return s && s.payload && s.payload.state.navActive && s.payload.state.navTitle.indexOf('Hanako') !== -1;
+    }, null, { timeout: 5000 });
+
+    res = await cmd(page, { command: 'navSelect' });
+    assert.strictEqual(res.ok, true);
+    assert.deepStrictEqual(await page.evaluate(() => window.__clicks), ['Hanako']);
+    assert.strictEqual(await hlName(), null);
+
+    /* Playback commands on a video-less screen are still honest NAKs. */
+    res = await cmd(page, { command: 'toggle' });
+    assert.deepStrictEqual([res.ok, res.reason], [false, 'no-video']);
+    await page.close();
+  });
+
+  test('profile select navigates within the same tab: video control takes over on the watch page', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    const watchLinks = [1, 2, 3].map((i) =>
+      `<a href="/watch/${i}"><img alt="Episode ${i}"></a>`).join('');
+    const pages = {
+      'https://www.netflix.com/browse': PROFILE_PAGE.replace(
+        "window.__clicks.push(el.getAttribute('data-name'));",
+        "window.__clicks.push(el.getAttribute('data-name')); if (el.getAttribute('data-name') === 'Taro') location.href = '/watch/9001';"),
+      'https://www.netflix.com/watch/9001': `
+        <style>a{display:inline-block;width:100px;height:80px}img{width:100px;height:80px}</style>
+        <video></video>
+        <div>${watchLinks}</div>
+        <script>
+          document.querySelectorAll('a').forEach(a => a.addEventListener('click', e => e.preventDefault()));
+        </script>`
+    };
+    await loadSite(page, pages, 'https://www.netflix.com/browse');
+    let res = await cmd(page, { command: 'navStart' });
+    assert.strictEqual(res.ok, true);
+    res = await cmd(page, { command: 'navSelect' }); // Taro -> navigates
+    assert.strictEqual(res.ok, true);
+    await page.waitForURL(/\/watch\/9001/, { timeout: 5000 });
+    await page.waitForFunction(() => !!window.__listener);
+    /* The watch page reports a video: the same tab is now a video target. */
+    await page.waitForFunction(() => {
+      const s = window.__states[window.__states.length - 1];
+      return s && s.payload && s.payload.state.hasVideo === true;
+    }, null, { timeout: 5000 });
+    res = await cmd(page, { command: 'toggle' });
+    assert.strictEqual(res.ok, true);
+    /* Highlight nav on the watch page uses the video candidates again. */
+    res = await cmd(page, { command: 'navMove', dir: 'right' });
+    assert.strictEqual(res.ok, true);
+    const hl = await page.evaluate(() => {
+      const el = document.querySelector('.vr-nav-highlight');
+      return el ? el.getAttribute('href') : null;
+    });
+    assert.strictEqual(hl, '/watch/2');
     await page.close();
   });
 

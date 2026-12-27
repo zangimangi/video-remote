@@ -22,8 +22,13 @@
 
   function getState() {
     var v = pickVideo();
+    var svc = L.serviceForUrl(location.href);
     var base = {
       title: document.title || '', url: location.href, site: site(),
+      /* Known-service id for this page (v0.5.5): lets the phone tell
+         a pre-playback service screen (hasVideo=false, e.g. a profile
+         picker) apart from a page with nothing to operate. */
+      serviceId: svc ? svc.id : null,
       hasVideo: !!v, playing: false, buffering: false, currentTime: 0, duration: 0,
       volume: 1, muted: false, playbackRate: 1,
       navActive: navActive,
@@ -265,9 +270,57 @@
     navIndex = -1;
   }
 
+  /* ---------- Generic clickable fallback (v0.5.5) ----------
+     Pre-playback screens (e.g. a Netflix profile picker) have no
+     <video> and no video candidates, so the highlight would have
+     nothing to land on. When -- and only when -- collectVideoItems()
+     finds nothing, fall back to the page's main clickable elements
+     (profiles, cards, buttons). Deliberately generic, no per-site
+     selectors: a[href] / button / [role=button] / [role=link] /
+     [tabindex] / button inputs, filtered to visible elements of a
+     meaningful size, innermost only (a wrapper that contains
+     another candidate is dropped so one card is one stop). */
+  function clickableTitle(el) {
+    var t = (el.getAttribute('aria-label') || '').trim();
+    if (!t) {
+      var img = el.querySelector ? el.querySelector('img') : null;
+      t = ((img && img.alt) || el.getAttribute('title') || '').trim();
+    }
+    if (!t) t = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    return t;
+  }
+
+  function collectClickableItems() {
+    var els = Array.prototype.slice.call(document.querySelectorAll(
+      'a[href], button, [role="button"], [role="link"], [tabindex], input[type="button"], input[type="submit"]'));
+    var picked = [];
+    els.forEach(function (el) {
+      if (el.disabled) return;
+      var r = el.getBoundingClientRect();
+      if (r.width < 24 || r.height < 24) return;
+      /* A near-fullscreen element is a container, not a target. */
+      if (r.width * r.height > window.innerWidth * window.innerHeight * 0.6) return;
+      var cs = window.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return;
+      picked.push(el);
+    });
+    var out = [];
+    picked.forEach(function (el) {
+      var wraps = picked.some(function (other) { return other !== el && el.contains(other); });
+      if (wraps) return;
+      out.push({
+        el: el, link: el, url: el.href || location.href,
+        title: clickableTitle(el), thumb: '', durationText: '', kind: 'ui'
+      });
+    });
+    return out.slice(0, 40);
+  }
+
   function navStartInternal() {
     navEndInternal();
-    var items = collectVideoItems().map(function (it) {
+    var found = collectVideoItems();
+    if (!found.length) found = collectClickableItems();
+    var items = found.map(function (it) {
       return { el: it.el, link: it.link, title: it.title || it.url };
     });
     if (!items.length) return false;
@@ -300,21 +353,26 @@
 
   var VIDEO_COMMANDS = ['play', 'pause', 'toggle', 'seekTo', 'seekBy', 'setVolume', 'toggleMute', 'setRate'];
 
-  /* Site-native fullscreen (v0.5.4). The user's decision: the remote's
-     fullscreen button must produce the SITE's own fullscreen (on
-     YouTube, the player's fullscreen), never a window fullscreen --
-     the v0.5.2 window-first path (chrome.windows.update) is gone.
+  /* Site-native fullscreen (v0.5.4; YouTube route replaced in
+     v0.5.5). The user's decision: the remote's fullscreen button
+     must produce the SITE's own fullscreen (on YouTube, the
+     player's fullscreen), never a window fullscreen -- the v0.5.2
+     window-first path (chrome.windows.update) is gone.
      requestFullscreen() needs transient activation (a recent user
      gesture on the page itself); a remote command is not a gesture,
-     so requests can be rejected with NotAllowedError. Attempts run
-     in order and each outcome is judged by the real state
-     (fullscreenchange / document.fullscreenElement), never assumed:
-       YouTube: .ytp-fullscreen-button click -> player element
-         requestFullscreen -> video requestFullscreen -> 'f' keydown.
+     so requests can be rejected with NotAllowedError. Outcomes are
+     judged by the real state (fullscreenchange /
+     document.fullscreenElement), never assumed:
+       YouTube (v0.5.5): the 'f' keyboard shortcut IS the toggle --
+         nothing else is tried on the content side. The background
+         first sends the same 'f' as trusted CDP input via
+         chrome.debugger (which carries activation); this synthetic
+         dispatch is only the fallback for when that route is
+         unavailable or did not flip the state.
        Generic: the site's own fullscreen button (if any) -> video
          requestFullscreen.
-     Already in element fullscreen: the same button toggles out
-     (button re-click, else document.exitFullscreen()).
+     Already in element fullscreen (generic): the same button
+     toggles out (button re-click, else document.exitFullscreen()).
      Every attempt is recorded in result.attempts and the winning
      step in result.via, which the background stores as diagnostics
      (vr-last-fullscreen). Total failure is reason 'fullscreen-denied'. */
@@ -377,6 +435,27 @@
     return null;
   }
 
+  /* Dispatch the 'f' key the way a real key press looks to page
+     handlers: keydown -> keypress -> keyup with key / code /
+     keyCode / which set, targeted at the player element (the
+     events bubble up to the document, where YouTube's shortcut
+     handler lives). */
+  function fsSendKeyF() {
+    var target = document.querySelector('.html5-video-player') ||
+      document.activeElement || document.body || document.documentElement;
+    if (!target || typeof target.dispatchEvent !== 'function') target = document;
+    var base = {
+      key: 'f', code: 'KeyF', keyCode: 70, which: 70,
+      bubbles: true, cancelable: true, composed: true
+    };
+    try {
+      target.dispatchEvent(new KeyboardEvent('keydown', base));
+      target.dispatchEvent(new KeyboardEvent('keypress',
+        Object.assign({}, base, { charCode: 102 })));
+      target.dispatchEvent(new KeyboardEvent('keyup', base));
+    } catch (e) { /* judged by state in the caller */ }
+  }
+
   function toggleFullscreenInternal() {
     var attempts = [];
     function note(step, ok) { attempts.push({ step: step, ok: !!ok }); }
@@ -388,6 +467,18 @@
       };
     }
     var v = pickVideo();
+
+    /* YouTube (v0.5.5): 'f' is the fullscreen toggle, for entering
+       AND leaving. Nothing else is tried on the content side. */
+    if (isYouTube()) {
+      var ytEntering = !document.fullscreenElement;
+      fsSendKeyF();
+      var ytWait = ytEntering ? fsWaitForEnter(800) : fsWaitForExit(800);
+      return ytWait.then(function (ok) {
+        note('key-f', ok);
+        return done(ok, ok ? (ytEntering ? 'key-f' : 'key-f-exit') : '');
+      });
+    }
 
     /* Exit path: element fullscreen is already up on the page. */
     if (document.fullscreenElement) {
@@ -410,36 +501,6 @@
         ).then(function (ok) {
           note('exitFullscreen', ok);
           return done(ok, ok ? 'exit' : '');
-        });
-      });
-    }
-
-    if (isYouTube()) {
-      var ytBtn = document.querySelector('.ytp-fullscreen-button');
-      var first = ytBtn ? fsClickAndWait(ytBtn, true).then(function (ok) {
-        note('yt-button', ok);
-        return ok;
-      }) : Promise.resolve(false);
-      return first.then(function (ok1) {
-        if (ok1) return done(true, 'yt-button');
-        return fsTryRequest(document.querySelector('.html5-video-player')).then(function (ok2) {
-          note('player', ok2);
-          if (ok2) return done(true, 'player');
-          return fsTryRequest(v).then(function (ok3) {
-            note('video', ok3);
-            if (ok3) return done(true, 'video');
-            /* Last resort: YouTube's own 'f' fullscreen shortcut. */
-            try {
-              document.dispatchEvent(new KeyboardEvent('keydown', {
-                key: 'f', code: 'KeyF', keyCode: 70, which: 70,
-                bubbles: true, cancelable: true
-              }));
-            } catch (e) { /* judged by state below */ }
-            return fsWaitForEnter(700).then(function (ok4) {
-              note('key-f', ok4);
-              return done(ok4, ok4 ? 'key-f' : '');
-            });
-          });
         });
       });
     }
@@ -534,6 +595,13 @@
 
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (msg && msg.kind === 'vr-command') {
+      /* State query (v0.5.5): the background's debugger fullscreen
+         route reads the page's real fullscreen state before/after
+         sending the trusted 'f' key, to judge the flip. */
+      if (msg.command === 'queryState') {
+        sendResponse({ ok: true, command: 'queryState', reason: '', state: getState() });
+        return;
+      }
       var r = execCommand(msg);
       if (r && typeof r.then === 'function') {
         r.then(function (res) { sendResponse(res); });

@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=0.5.4">
+<link rel="stylesheet" href="style.css?v=0.5.5">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
       <p id="iosInstallHint" class="install-hint" hidden>共有ボタン →「ホーム画面に追加」でアプリとして使えます</p>
     </div>
   </div>
-  <p class="version">v0.5.4</p>
+  <p class="version">v0.5.5</p>
 </section>
 
 <!-- リモコン画面（単一画面・スクロールなし、v0.5.0） -->
@@ -64,18 +64,20 @@
         <svg viewBox="0 0 24 24"><path d="M11 5L3 12l8 7zM21 5l-8 7 8 7z" fill="currentColor"/></svg><span>-10秒</span>
       </button>
 
-      <!-- 円形十字パッド（無地リング四方向＋中央）。v0.5.4: 方向の矢印
-           グリフは廃止し、リングは無地。中央は常に再生/一時停止アイコン
-           （ハイライト中も表示は変わらず、動作だけ決定になる） -->
+      <!-- 円形十字パッド（リング四方向＋中央）。v0.5.5: 四方向には
+           三角グリフ「◀」を1種類だけ置き、方向は CSS の rotate で
+           変える（左=0度 / 右=180度 / 上=90度 / 下=-90度）。中央は
+           常に再生/一時停止アイコン（ハイライト中も表示は変わらず、
+           動作だけ決定になる）。パッド全体の色替えはしない -->
       <div class="pad" id="padBox" aria-label="十字パッド">
-        <button class="pad-dir pad-up" id="upBtn" aria-label="上"></button>
-        <button class="pad-dir pad-left" id="leftBtn" aria-label="左"></button>
+        <button class="pad-dir pad-up" id="upBtn" aria-label="上"><span class="pad-arrow arrow-up" aria-hidden="true">◀</span></button>
+        <button class="pad-dir pad-left" id="leftBtn" aria-label="左"><span class="pad-arrow arrow-left" aria-hidden="true">◀</span></button>
         <button class="center-btn" id="toggleBtn" aria-label="再生／一時停止">
           <svg id="iconPlay" class="cicon show" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor"/></svg>
           <svg id="iconPause" class="cicon" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/></svg>
         </button>
-        <button class="pad-dir pad-right" id="rightBtn" aria-label="右"></button>
-        <button class="pad-dir pad-down" id="downBtn" aria-label="下"></button>
+        <button class="pad-dir pad-right" id="rightBtn" aria-label="右"><span class="pad-arrow arrow-right" aria-hidden="true">◀</span></button>
+        <button class="pad-dir pad-down" id="downBtn" aria-label="下"><span class="pad-arrow arrow-down" aria-hidden="true">◀</span></button>
       </div>
 
       <button class="half-btn" id="fwdBtn" aria-label="10秒進める">
@@ -151,7 +153,7 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="logic.js?v=0.5.4"></script>
-<script src="app.js?v=0.5.4"></script>
+<script src="logic.js?v=0.5.5"></script>
+<script src="app.js?v=0.5.5"></script>
 </body>
 </html>

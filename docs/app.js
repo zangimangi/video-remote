@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.5.4 */
+/* Video Remote - remote client v0.5.5 */
 (function () {
   'use strict';
   var L = window.VRLogic;
@@ -263,6 +263,13 @@
     $('lcdTime').textContent = L.formatTime(s.currentTime) + ' / ' + L.formatTime(s.duration);
     $('lcdRate').textContent = (s.playbackRate || 1) + 'x';
     if (s.navActive) setLcdState('選択中: ' + (L.cleanTitle(s.navTitle || '') || '—'));
+    /* No video yet, but a known service's pre-playback screen
+       (v0.5.5, e.g. a profile picker): the pad still works there,
+       so say so instead of looking disconnected. */
+    else if (!s.hasVideo && s.serviceId) {
+      var svc = L.serviceById(s.serviceId);
+      setLcdState((svc ? svc.name : 'サービス') + '：再生前の画面（十字で選択できます）');
+    }
     else if (!s.hasVideo) setLcdState('動画なし');
     else if (s.adPlaying) setLcdState(s.adSkippable ? '広告再生中（スキップ可）' : '広告再生中');
     else if (s.buffering) setLcdState('バッファリング中');
@@ -374,9 +381,10 @@
      navMove, so the first press already moves -- no mode to enter.
      The center button's ACTION follows the highlight: while a
      highlight is up it selects, otherwise it toggles playback.
-     Its DISPLAY never changes (v0.5.4): the ring has no direction
-     glyphs, the pad does not change color, and the center always
-     shows the play/pause icon for the current playback state.
+     Its DISPLAY never changes (v0.5.4): the pad does not change
+     color, and the center always shows the play/pause icon for
+     the current playback state. The ring directions carry a
+     single "◀" glyph each, rotated per direction (v0.5.5).
      "A highlight is up" is shown only on the LCD (選択中: ...) and
      by the highlight frame on the Mac page itself. The -/+10s
      keys sit OUTSIDE the pad as half-moon shapes, with long-press

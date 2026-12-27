@@ -1,4 +1,4 @@
-/* Video Remote - realistic remote control styling v0.5.4
+/* Video Remote - realistic remote control styling v0.5.5
    Layout rules (UI review v0.5.0):
    - one screen, no scrolling on the remote view; frequent controls in
      the lower thumb half, destructive actions (disconnect) at the top
@@ -146,14 +146,21 @@ input{font-size:16px} /* keep >=16px: prevents iOS focus zoom */
   box-shadow:0 6px 0 #0f1013,0 12px 22px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.25),inset 0 -6px 12px rgba(0,0,0,.45);
   transition:border-color 160ms ease-out,box-shadow 160ms ease-out;
 }
-/* The pad NEVER changes appearance for the highlight state
-   (v0.5.4): no color change, no direction glyphs -- the ring is a
-   plain blank ring. A highlight being up is shown only on the LCD
-   and on the Mac page itself. */
+/* The pad NEVER changes color for the highlight state (v0.5.4):
+   a highlight being up is shown only on the LCD and on the Mac
+   page itself. The ring directions DO carry a triangle glyph
+   (v0.5.5, replacing the v0.5.4 blank ring): a single "◀" text
+   glyph per direction, pointed by rotating it -- left 0deg,
+   right 180deg, up 90deg, down -90deg. */
 .pad-dir{
   position:absolute;width:52px;height:52px;border:0;border-radius:50%;background:transparent;
   color:#dfe2e9;display:grid;place-items:center;box-shadow:none!important;
 }
+.pad-arrow{display:inline-block;font-size:15px;line-height:1;pointer-events:none}
+.arrow-left{transform:rotate(0deg)}
+.arrow-right{transform:rotate(180deg)}
+.arrow-up{transform:rotate(90deg)}
+.arrow-down{transform:rotate(-90deg)}
 .pad-dir:active{box-shadow:inset 0 3px 8px rgba(0,0,0,.55)!important}
 .pad-up{top:2px;left:50%;transform:translateX(-50%)}
 .pad-down{bottom:2px;left:50%;transform:translateX(-50%)}

@@ -137,14 +137,21 @@
   /* ---- Target-tab selection ----
      current:  {tabId, hasVideo, playing, title, url, updatedAt} | null
      incoming: {tabId, state:{hasVideo, playing, title, url}}
-     A tab without a video never becomes / steals the target. A playing tab
-     beats a paused one; among equals the latest reporter wins. */
+     A tab with a video: a playing tab beats a paused one; among equals
+     the latest reporter wins.
+     A tab WITHOUT a video (v0.5.5): only a known-service tab may become
+     the target -- e.g. a Netflix profile-select screen before playback
+     starts, so the highlight nav and select work there. It never steals
+     the target from a tab that has a video; among video-less service
+     tabs the latest reporter wins. A non-service tab without a video
+     never becomes / steals the target. */
   function selectTarget(current, incoming, now, channelId) {
     if (!incoming || incoming.tabId == null || !incoming.state) return current || null;
     var st = incoming.state;
-    if (!st.hasVideo) return current || null;
+    var hasVideo = !!st.hasVideo;
+    if (!hasVideo && !serviceForUrl(st.url || '')) return current || null;
     var desc = {
-      tabId: incoming.tabId, hasVideo: true, playing: !!st.playing,
+      tabId: incoming.tabId, hasVideo: hasVideo, playing: hasVideo && !!st.playing,
       title: st.title || '', url: st.url || '', updatedAt: now || 0,
       windowType: incoming.windowType || (current && current.tabId === incoming.tabId ? current.windowType : 'normal')
     };
@@ -157,8 +164,13 @@
       }
       if (current && !targetMatchesChannel(current, channelId)) current = null;
     }
-    if (!current || !current.hasVideo) return desc;
+    if (!current) return desc;
     if (current.tabId === incoming.tabId) return desc;
+    if (!desc.hasVideo) {
+      /* Pre-playback service tab: never steals from a video tab. */
+      return current.hasVideo ? current : desc;
+    }
+    if (!current.hasVideo) return desc;
     if (current.playing && !desc.playing) return current;
     return desc;
   }

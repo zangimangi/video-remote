@@ -91,13 +91,18 @@ function popupWithFsResult(fsResult) {
   return els;
 }
 
-test('popup: last fullscreen result (site-button success) is shown (v0.5.4)', () => {
-  const els = popupWithFsResult({ ok: true, via: 'yt-button', attempts: [{ step: 'yt-button', ok: true }], at: 1 });
-  assert.strictEqual(els.fsresult.textContent, '全画面: YouTubeの全画面ボタンで成功');
+test('popup: last fullscreen result (debugger key-f success) is shown (v0.5.5)', () => {
+  const els = popupWithFsResult({ ok: true, via: 'debugger-key-f', attempts: [{ step: 'debugger-key-f', ok: true }], at: 1 });
+  assert.strictEqual(els.fsresult.textContent, '全画面: キー操作（f）で成功');
+});
+
+test('popup: last fullscreen result (key-f exit) is shown (v0.5.5)', () => {
+  const els = popupWithFsResult({ ok: true, via: 'key-f-exit', attempts: [{ step: 'key-f', ok: true }], at: 1 });
+  assert.strictEqual(els.fsresult.textContent, '全画面: キー操作（f）で全画面を終了');
 });
 
 test('popup: last fullscreen result (denied) shows the reason (v0.5.4)', () => {
-  const els = popupWithFsResult({ ok: false, via: null, reason: 'fullscreen-denied', attempts: [{ step: 'yt-button', ok: false }], at: 1 });
+  const els = popupWithFsResult({ ok: false, via: null, reason: 'fullscreen-denied', attempts: [{ step: 'key-f', ok: false }], at: 1 });
   assert.ok(els.fsresult.textContent.indexOf('全画面: 失敗') === 0, els.fsresult.textContent);
   assert.ok(els.fsresult.textContent.indexOf('全画面が許可されませんでした') >= 0, els.fsresult.textContent);
 });

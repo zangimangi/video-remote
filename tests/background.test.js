@@ -20,6 +20,17 @@ function makeEnv(opts) {
   const winUpdates = [];  // chrome.windows.update calls
   const winState = { state: opts.windowState || 'normal' };
   const listeners = { message: null, removed: null };
+  const fsFlag = { value: false }; // simulated page fullscreen state (debugger tests)
+  const dbg = { attached: [], sent: [], detached: [] };
+  const resultFor = (msg) => {
+    /* With a debugger stub, queryState answers from fsFlag so the
+       background's before/after flip check can be driven. */
+    if (opts.debugger && msg.command === 'queryState') {
+      return { ok: true, command: 'queryState', reason: '', state: { fullscreen: fsFlag.value } };
+    }
+    return typeof opts.contentResult === 'function' ? opts.contentResult(msg)
+      : (opts.contentResult || { ok: true, command: msg.command, reason: '' });
+  };
   const tabs = [
     { id: 11, windowId: 1, title: 'YT Video - YouTube', url: 'https://www.youtube.com/watch?v=1', favIconUrl: 'yt.ico', lastAccessed: 300 },
     { id: 12, windowId: 1, title: 'Netflix', url: 'https://www.netflix.com/watch/2', favIconUrl: '', lastAccessed: 200 },
@@ -55,9 +66,7 @@ function makeEnv(opts) {
       sendMessage: (id, msg) => {
         tabMessages.push({ tabId: id, msg });
         if (opts.contentThrows) return Promise.reject(new Error('no content script'));
-        const r = typeof opts.contentResult === 'function' ? opts.contentResult(msg)
-          : (opts.contentResult || { ok: true, command: msg.command, reason: '' });
-        return Promise.resolve(r);
+        return Promise.resolve(resultFor(msg));
       },
       update: (id, props) => { tabUpdates.push({ tabId: id, props }); return Promise.resolve({}); },
       onRemoved: { addListener: (fn) => { listeners.removed = fn; } },
@@ -77,6 +86,22 @@ function makeEnv(opts) {
     scripting: { executeScript: () => Promise.resolve([]) },
     offscreen: { createDocument: () => Promise.resolve() }
   };
+  if (opts.debugger) {
+    chrome.debugger = {
+      attach: (t) => {
+        dbg.attached.push(t.tabId);
+        return opts.debugger === 'fail' ? Promise.reject(new Error('attach failed')) : Promise.resolve();
+      },
+      sendCommand: (t, method, params) => {
+        dbg.sent.push({ tabId: t.tabId, method, params });
+        if (opts.debugger === 'flip' && method === 'Input.dispatchKeyEvent' && params && params.type === 'keyDown') {
+          fsFlag.value = !fsFlag.value; // the trusted 'f' toggles the page fullscreen
+        }
+        return Promise.resolve({});
+      },
+      detach: (t) => { dbg.detached.push(t.tabId); return Promise.resolve(); }
+    };
+  }
   const sandbox = { console, setTimeout, clearTimeout, Promise, chrome, URL };
   sandbox.self = sandbox;
   sandbox.importScripts = (file) => {
@@ -84,7 +109,7 @@ function makeEnv(opts) {
   };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(EXT, 'background.js'), 'utf8'), ctx, { filename: 'background.js' });
-  return { store, sent, tabMessages, tabUpdates, winUpdates, winState, listeners, tabs, chrome };
+  return { store, sent, tabMessages, tabUpdates, winUpdates, winState, listeners, tabs, chrome, fsFlag, dbg };
 }
 
 function stateMsg(env, tabId, state) {
@@ -212,7 +237,59 @@ test('closing the pinned tab clears the pin and the target', async () => {
   assert.strictEqual(env.store['vr-target'], undefined);
 });
 
-/* ---------- v0.5.4 fullscreen: site-native only, via content ---------- */
+/* ---------- v0.5.5: pre-playback service screens as target ---------- */
+
+const NF_PROFILE_STATE = { title: 'Netflix', url: 'https://www.netflix.com/browse', site: 'generic', serviceId: 'netflix', hasVideo: false, playing: false, currentTime: 0, duration: 0, volume: 1, muted: false, playbackRate: 1, navActive: false, navTitle: '' };
+
+test('profile screen: a video-less Netflix tab becomes the target and its state is relayed', async () => {
+  const env = makeEnv();
+  stateMsg(env, 12, NF_PROFILE_STATE);
+  await tick(50);
+  const states = peerPayloads(env, 'state');
+  assert.strictEqual(states.length, 1);
+  assert.strictEqual(states[0].state.hasVideo, false);
+  assert.strictEqual(states[0].state.serviceId, 'netflix');
+  // the channel list marks the Netflix tab active
+  assert.strictEqual(states[0].tabs.find((c) => c.tabId === 12).active, true);
+  // the persisted target records hasVideo=false honestly
+  assert.strictEqual(env.store['vr-target'].tabId, 12);
+  assert.strictEqual(env.store['vr-target'].hasVideo, false);
+  // nav commands are delivered to the profile tab
+  peerCmd(env, { command: 'navMove', dir: 'right' });
+  await tick(50);
+  const navs = env.tabMessages.filter((m) => m.msg && m.msg.command === 'navMove');
+  assert.strictEqual(navs.length, 1);
+  assert.strictEqual(navs[0].tabId, 12);
+});
+
+test('profile screen: does not steal the target from a playing video tab; playback in the same tab takes over', async () => {
+  const env = makeEnv();
+  stateMsg(env, 11, YT_STATE); // playing
+  await tick(50);
+  stateMsg(env, 12, NF_PROFILE_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggle' });
+  await tick(50);
+  let toggles = env.tabMessages.filter((m) => m.msg && m.msg.command === 'toggle');
+  assert.strictEqual(toggles.length, 1);
+  assert.strictEqual(toggles[0].tabId, 11); // still the playing YouTube tab
+
+  // the profile tab itself starts playing (profile picked -> watch page):
+  // its video state refreshes the SAME tab as target when nothing else plays
+  const env2 = makeEnv();
+  stateMsg(env2, 12, NF_PROFILE_STATE);
+  await tick(50);
+  stateMsg(env2, 12, NF_STATE); // same tab, now with a video
+  await tick(50);
+  peerCmd(env2, { command: 'toggle' });
+  await tick(50);
+  toggles = env2.tabMessages.filter((m) => m.msg && m.msg.command === 'toggle');
+  assert.strictEqual(toggles.length, 1);
+  assert.strictEqual(toggles[0].tabId, 12);
+  assert.strictEqual(env2.store['vr-target'].hasVideo, true);
+});
+
+/* ---------- v0.5.4/v0.5.5 fullscreen: site-native only ---------- */
 
 function fsStateUpdates(env) {
   return env.winUpdates.filter((u) => u.props && u.props.state);
@@ -224,8 +301,8 @@ function fsContentCalls(env) {
 test('toggleFullscreen: delivered to content; ACK ok; winning attempt recorded; window never touched', async () => {
   const env = makeEnv({
     contentResult: {
-      ok: true, command: 'toggleFullscreen', reason: '', via: 'yt-button',
-      attempts: [{ step: 'yt-button', ok: true }]
+      ok: true, command: 'toggleFullscreen', reason: '', via: 'key-f',
+      attempts: [{ step: 'key-f', ok: true }]
     }
   });
   stateMsg(env, 11, YT_STATE);
@@ -241,18 +318,15 @@ test('toggleFullscreen: delivered to content; ACK ok; winning attempt recorded; 
   const rec = env.store['vr-last-fullscreen'];
   assert.ok(rec, 'fullscreen result must be recorded for the popup');
   assert.strictEqual(rec.ok, true);
-  assert.strictEqual(rec.via, 'yt-button');
-  assert.deepStrictEqual(plain(rec.attempts), [{ step: 'yt-button', ok: true }]);
+  assert.strictEqual(rec.via, 'key-f');
+  assert.deepStrictEqual(plain(rec.attempts), [{ step: 'key-f', ok: true }]);
 });
 
 test('toggleFullscreen: content denied -> NAK fullscreen-denied, attempts recorded', async () => {
   const env = makeEnv({
     contentResult: {
       ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied', via: '',
-      attempts: [
-        { step: 'yt-button', ok: false }, { step: 'player', ok: false },
-        { step: 'video', ok: false }, { step: 'key-f', ok: false }
-      ]
+      attempts: [{ step: 'key-f', ok: false }]
     }
   });
   stateMsg(env, 11, YT_STATE);
@@ -264,8 +338,92 @@ test('toggleFullscreen: content denied -> NAK fullscreen-denied, attempts record
   const rec = env.store['vr-last-fullscreen'];
   assert.strictEqual(rec.ok, false);
   assert.strictEqual(rec.reason, 'fullscreen-denied');
-  assert.strictEqual(rec.attempts.length, 4);
+  assert.strictEqual(rec.attempts.length, 1);
   assert.strictEqual(fsStateUpdates(env).length, 0); // still no window fallback
+});
+
+/* ---------- v0.5.5 fullscreen: chrome.debugger trusted 'f' (YouTube) ---------- */
+
+test('toggleFullscreen (YouTube, debugger): trusted f flips the state; attach is target-only and detached at once', async () => {
+  const env = makeEnv({ debugger: 'flip' });
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(1500);
+  // attached only to the target tab, detached right after
+  assert.deepStrictEqual(env.dbg.attached, [11]);
+  assert.deepStrictEqual(env.dbg.detached, [11]);
+  const keys = env.dbg.sent.filter((s) => s.method === 'Input.dispatchKeyEvent');
+  assert.deepStrictEqual(keys.map((k) => k.params.type), ['keyDown', 'keyUp']);
+  assert.strictEqual(keys[0].params.key, 'f');
+  assert.strictEqual(keys[0].params.code, 'KeyF');
+  assert.strictEqual(keys[0].params.windowsVirtualKeyCode, 70);
+  // the content toggleFullscreen was NOT needed
+  assert.strictEqual(fsContentCalls(env).length, 0);
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+  const rec = env.store['vr-last-fullscreen'];
+  assert.strictEqual(rec.ok, true);
+  assert.strictEqual(rec.via, 'debugger-key-f');
+  assert.deepStrictEqual(plain(rec.attempts), [{ step: 'debugger-key-f', ok: true }]);
+  assert.strictEqual(fsStateUpdates(env).length, 0);
+});
+
+test('toggleFullscreen (YouTube, debugger): a second press exits (via debugger-key-f-exit)', async () => {
+  const env = makeEnv({ debugger: 'flip' });
+  env.fsFlag.value = true; // page already in fullscreen
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(1500);
+  const rec = env.store['vr-last-fullscreen'];
+  assert.strictEqual(rec.ok, true);
+  assert.strictEqual(rec.via, 'debugger-key-f-exit');
+  assert.strictEqual(env.fsFlag.value, false);
+});
+
+test('toggleFullscreen (YouTube, debugger): attach failure falls back to the content synthetic f', async () => {
+  const env = makeEnv({
+    debugger: 'fail',
+    contentResult: (msg) => msg.command === 'toggleFullscreen'
+      ? { ok: true, command: 'toggleFullscreen', reason: '', via: 'key-f', attempts: [{ step: 'key-f', ok: true }] }
+      : { ok: true, command: msg.command, reason: '' }
+  });
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(800);
+  assert.deepStrictEqual(env.dbg.attached, [11]);
+  assert.strictEqual(fsContentCalls(env).length, 1);
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+  const rec = env.store['vr-last-fullscreen'];
+  assert.strictEqual(rec.ok, true);
+  assert.strictEqual(rec.via, 'key-f');
+  assert.deepStrictEqual(plain(rec.attempts), [
+    { step: 'debugger-key-f', ok: false }, { step: 'key-f', ok: true }
+  ]);
+});
+
+test('toggleFullscreen (YouTube, debugger): no flip + content denied -> NAK with both attempts recorded', async () => {
+  const env = makeEnv({
+    debugger: 'noflip',
+    contentResult: (msg) => msg.command === 'toggleFullscreen'
+      ? { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied', via: '', attempts: [{ step: 'key-f', ok: false }] }
+      : { ok: true, command: msg.command, reason: '' }
+  });
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(3000);
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && !a.ok && a.reason === 'fullscreen-denied'));
+  const rec = env.store['vr-last-fullscreen'];
+  assert.strictEqual(rec.ok, false);
+  assert.deepStrictEqual(plain(rec.attempts), [
+    { step: 'debugger-key-f', ok: false }, { step: 'key-f', ok: false }
+  ]);
+  assert.deepStrictEqual(env.dbg.detached, [11]); // detached even though it did not flip
 });
 
 test('toggleFullscreen: delivery failure -> NAK send-failed, recorded', async () => {
