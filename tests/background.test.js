@@ -150,8 +150,11 @@ test('switchTab: foregrounds the tab, pins it, and routes commands to it', async
   await tick(50);
   peerCmd(env, { command: 'toggle' });
   await tick(50);
-  assert.strictEqual(env.tabMessages.length, 1);
-  assert.strictEqual(env.tabMessages[0].tabId, 12);
+  const toggles = env.tabMessages.filter((m) => m.msg && m.msg.command === 'toggle');
+  assert.strictEqual(toggles.length, 1);
+  assert.strictEqual(toggles[0].tabId, 12);
+  // leaving the old channel sent it a navEnd (highlight cleanup, v0.5.1)
+  assert.ok(env.tabMessages.some((m) => m.tabId === 11 && m.msg && m.msg.command === 'navEnd'));
 
   // state from the pinned tab is relayed, with itself active in the list
   stateMsg(env, 12, NF_STATE);

@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.5.0 */
+/* Video Remote - remote client v0.5.1 */
 (function () {
   'use strict';
   var L = window.VRLogic;
@@ -164,7 +164,7 @@
   function handleAck(ack) {
     if (ack.ok) { resolvePending(ack.command, true); return; }
     if ((ack.command === 'navStart' || ack.command === 'navMove') && ack.reason === 'no-candidate') {
-      setNavModeUI(false);
+      setHighlightUI(false);
     }
     failCommand(ack.command,
       'Mac側で実行できませんでした' + (ACK_REASONS[ack.reason] ? '（' + ACK_REASONS[ack.reason] + '）' : ''));
@@ -234,7 +234,11 @@
         pl.textContent = '▶';
         btn.appendChild(pl);
       }
-      btn.addEventListener('click', function () { send({ command: 'switchTab', tabId: ch.tabId }, btn); });
+      btn.addEventListener('click', function () {
+        /* Switching channels drops any highlight on the old tab. */
+        setHighlightUI(false);
+        send({ command: 'switchTab', tabId: ch.tabId }, btn);
+      });
       ul.appendChild(btn);
     });
     var activeEl = ul.querySelector('.channel.active');
@@ -243,8 +247,8 @@
     }
   }
 
-  $('chPrevBtn').addEventListener('click', function () { send({ command: 'channelPrev' }, $('chPrevBtn')); });
-  $('chNextBtn').addEventListener('click', function () { send({ command: 'channelNext' }, $('chNextBtn')); });
+  $('chPrevBtn').addEventListener('click', function () { setHighlightUI(false); send({ command: 'channelPrev' }, $('chPrevBtn')); });
+  $('chNextBtn').addEventListener('click', function () { setHighlightUI(false); send({ command: 'channelNext' }, $('chNextBtn')); });
 
   /* ---------- LCD: the single place for state ---------- */
   function setLcdState(text) { $('lcdState').textContent = text; }
@@ -273,12 +277,13 @@
     else if (s.buffering) setLcdState('バッファリング中');
     else setLcdState(s.playing ? '再生中' : '一時停止');
 
-    /* Center icon always matches the playback state (nav mode shows
-       the select check instead). Cross-faded by CSS. */
+    /* Center icon always matches the playback state (while a
+       highlight is up it shows the select check instead).
+       Cross-faded by CSS. */
     var showPlay = !s.playing;
-    $('iconPlay').classList.toggle('show', !navMode && showPlay);
-    $('iconPause').classList.toggle('show', !navMode && !showPlay);
-    $('iconOk').classList.toggle('show', navMode);
+    $('iconPlay').classList.toggle('show', !hl && showPlay);
+    $('iconPause').classList.toggle('show', !hl && !showPlay);
+    $('iconOk').classList.toggle('show', hl);
 
     if (!seeking) {
       setSliderFill($('seekBar'), s.duration ? (s.currentTime / s.duration) * 100 : 0);
@@ -297,9 +302,12 @@
     $('muteBtn').classList.toggle('toggled', !!s.muted);
     $('muteBtn').setAttribute('aria-pressed', s.muted ? 'true' : 'false');
     $('muteX').hidden = !s.muted;
-    if (typeof s.navActive === 'boolean') setNavModeUI(s.navActive);
-    /* Ad skip exists only while a skippable ad is up. */
+    if (typeof s.navActive === 'boolean') setHighlightUI(s.navActive);
+    /* Ad skip exists only while a skippable ad is up. When it is
+       hidden the rate button takes the whole low row (no empty slot
+       where the removed selection-mode button used to be). */
     $('skipAdBtn').hidden = !s.adSkippable;
+    $('lowGrid').classList.toggle('single', !s.adSkippable);
     $('rateLabel').textContent = '速度 ' + (s.playbackRate || 1) + 'x';
     if (data.tabs) renderChannels(data.tabs);
   }
@@ -368,44 +376,43 @@
   $('volUpCap').addEventListener('click', function () { applyVolume(parseInt($('volSlider').value, 10) + 5); });
 
   /* ---------- controls ----------
-     Pad: one circular unit (ring = move, center = play/pause in
-     normal mode and "select" in selection mode). The -/+10s keys sit
-     OUTSIDE the pad as half-moon shapes, with long-press repeat.
-     Normal mode: pad up/down enters selection mode; left/right on
-     the ring appear only in selection mode (seek lives on the
-     half-moon keys, so no meaning is ever duplicated). */
-  var navMode = false;
-  function setNavModeUI(on) {
-    navMode = !!on;
-    $('padBox').classList.toggle('nav-mode', navMode);
-    $('navModeBtn').classList.toggle('selected', navMode);
-    $('navModeBtn').setAttribute('aria-pressed', navMode ? 'true' : 'false');
-    $('navModeLabel').textContent = navMode ? '選択中…' : '選択モード';
-    $('leftBtn').hidden = !navMode;
-    $('rightBtn').hidden = !navMode;
-    $('toggleBtn').setAttribute('aria-label', navMode ? '決定' : '再生／一時停止');
+     Pad: one circular unit. There is NO selection-mode toggle
+     (removed in v0.5.1): the ring ALWAYS moves the candidate
+     highlight on the Mac page. The content script starts the
+     highlight and applies the pressed direction in a single
+     navMove, so the first press already moves -- no mode to enter.
+     The center button follows the highlight: while a highlight is
+     up it is "select", otherwise it is play/pause. The -/+10s keys
+     sit OUTSIDE the pad as half-moon shapes, with long-press
+     repeat, and always seek. */
+  var hl = false; // a candidate highlight is up on the Mac page
+  function setHighlightUI(on) {
+    hl = !!on;
+    $('padBox').classList.toggle('highlight', hl);
+    $('toggleBtn').setAttribute('aria-label', hl ? '決定' : '再生／一時停止');
     if (state) {
-      $('iconPlay').classList.toggle('show', navMode ? false : !state.playing);
-      $('iconPause').classList.toggle('show', navMode ? false : !!state.playing);
+      $('iconPlay').classList.toggle('show', hl ? false : !state.playing);
+      $('iconPause').classList.toggle('show', hl ? false : !!state.playing);
     }
-    $('iconOk').classList.toggle('show', navMode);
+    $('iconOk').classList.toggle('show', hl);
   }
 
-  function enterNavMode(fromEl) {
-    send({ command: 'navStart' }, fromEl);
-    setNavModeUI(true);
-    try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {}
+  function padMove(dir, el) {
+    /* First press raises the highlight: short vibration marks the
+       moment it appears (state.navActive confirms it right after). */
+    if (!hl) { try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} }
+    send({ command: 'navMove', dir: dir }, el);
   }
 
-  $('navModeBtn').addEventListener('click', function () {
-    if (navMode) { send({ command: 'navEnd' }, $('navModeBtn')); setNavModeUI(false); }
-    else enterNavMode($('navModeBtn'));
+  $('goBackBtn').addEventListener('click', function () {
+    /* Going back drops the highlight (the Mac side ends it too). */
+    setHighlightUI(false);
+    send({ command: 'goBack' }, $('goBackBtn'));
   });
-  $('goBackBtn').addEventListener('click', function () { send({ command: 'goBack' }, $('goBackBtn')); });
   $('skipAdBtn').addEventListener('click', function () { send({ command: 'skipAd' }, $('skipAdBtn')); });
 
   $('toggleBtn').addEventListener('click', function () {
-    if (navMode) { send({ command: 'navSelect' }, $('toggleBtn')); return; }
+    if (hl) { send({ command: 'navSelect' }, $('toggleBtn')); return; }
     /* Flip the icon locally at once; the next state update confirms
        or corrects it. The icon must never contradict the tap. */
     if (state) {
@@ -416,16 +423,10 @@
     send({ command: 'toggle' }, $('toggleBtn'));
   });
 
-  $('upBtn').addEventListener('click', function () {
-    if (navMode) send({ command: 'navMove', dir: 'up' }, $('upBtn'));
-    else enterNavMode($('upBtn'));
-  });
-  $('downBtn').addEventListener('click', function () {
-    if (navMode) send({ command: 'navMove', dir: 'down' }, $('downBtn'));
-    else enterNavMode($('downBtn'));
-  });
-  $('leftBtn').addEventListener('click', function () { send({ command: 'navMove', dir: 'left' }, $('leftBtn')); });
-  $('rightBtn').addEventListener('click', function () { send({ command: 'navMove', dir: 'right' }, $('rightBtn')); });
+  $('upBtn').addEventListener('click', function () { padMove('up', $('upBtn')); });
+  $('downBtn').addEventListener('click', function () { padMove('down', $('downBtn')); });
+  $('leftBtn').addEventListener('click', function () { padMove('left', $('leftBtn')); });
+  $('rightBtn').addEventListener('click', function () { padMove('right', $('rightBtn')); });
 
   /* Half-moon seek keys: fire once on press, then repeat from 400ms
      every 100ms while held. Pointer events only (click suppressed)
@@ -448,14 +449,8 @@
     });
     el.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); }, true);
   }
-  bindRepeat($('backBtn'), function () {
-    if (navMode) send({ command: 'navMove', dir: 'left' }, $('backBtn'));
-    else send({ command: 'seekBy', delta: -10 }, $('backBtn'));
-  });
-  bindRepeat($('fwdBtn'), function () {
-    if (navMode) send({ command: 'navMove', dir: 'right' }, $('fwdBtn'));
-    else send({ command: 'seekBy', delta: 10 }, $('fwdBtn'));
-  });
+  bindRepeat($('backBtn'), function () { send({ command: 'seekBy', delta: -10 }, $('backBtn')); });
+  bindRepeat($('fwdBtn'), function () { send({ command: 'seekBy', delta: 10 }, $('fwdBtn')); });
 
   $('nextBtn').addEventListener('click', function () { send({ command: 'next' }, $('nextBtn')); });
   $('muteBtn').addEventListener('click', function () { send({ command: 'toggleMute' }, $('muteBtn')); });

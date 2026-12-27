@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=0.5.0">
+<link rel="stylesheet" href="style.css?v=0.5.1">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
       <p id="iosInstallHint" class="install-hint" hidden>共有ボタン →「ホーム画面に追加」でアプリとして使えます</p>
     </div>
   </div>
-  <p class="version">v0.5.0</p>
+  <p class="version">v0.5.1</p>
 </section>
 
 <!-- リモコン画面（単一画面・スクロールなし、v0.5.0） -->
@@ -72,7 +72,7 @@
         <button class="pad-dir pad-up" id="upBtn" aria-label="上">
           <svg viewBox="0 0 24 24"><path d="M12 7l6 9H6z" fill="currentColor"/></svg>
         </button>
-        <button class="pad-dir pad-left" id="leftBtn" aria-label="左" hidden>
+        <button class="pad-dir pad-left" id="leftBtn" aria-label="左">
           <svg viewBox="0 0 24 24"><path d="M7 12l9-6v12z" fill="currentColor"/></svg>
         </button>
         <button class="center-btn" id="toggleBtn" aria-label="再生／一時停止">
@@ -80,7 +80,7 @@
           <svg id="iconPause" class="cicon" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/></svg>
           <svg id="iconOk" class="cicon" viewBox="0 0 24 24"><path d="M9.5 16.2L5.3 12l-1.8 1.8 6 6L21 8.4 19.2 6.6z" fill="currentColor"/></svg>
         </button>
-        <button class="pad-dir pad-right" id="rightBtn" aria-label="右" hidden>
+        <button class="pad-dir pad-right" id="rightBtn" aria-label="右">
           <svg viewBox="0 0 24 24"><path d="M17 12l-9 6V6z" fill="currentColor"/></svg>
         </button>
         <button class="pad-dir pad-down" id="downBtn" aria-label="下">
@@ -133,13 +133,11 @@
       </button>
     </div>
 
-    <!-- 条件時のみ／低頻度: 速度（循環）・選択モード・広告スキップ -->
-    <div class="btn-grid cols3">
+    <!-- 条件時のみ／低頻度: 速度（循環）・広告スキップ。選択モードボタンは
+         v0.5.1 で廃止（十字ナビは常時有効。ハイライト中は中央が決定） -->
+    <div class="btn-grid cols2 single" id="lowGrid">
       <button class="rect-btn" id="rateBtn">
         <svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 1-7.4 5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/><path d="M12 8v4l3 2" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg><span id="rateLabel">速度 1x</span>
-      </button>
-      <button class="rect-btn" id="navModeBtn" aria-pressed="false">
-        <svg viewBox="0 0 24 24"><path d="M12 3l3.5 3.5h-7zM12 21l-3.5-3.5h7zM3 12l3.5-3.5v7zM21 12l-3.5 3.5v-7z" fill="currentColor"/></svg><span id="navModeLabel">選択モード</span>
       </button>
       <button class="rect-btn" id="skipAdBtn" hidden>
         <svg viewBox="0 0 24 24"><path d="M5 5l8 7-8 7zM14 5l8 7-8 7z" fill="currentColor"/></svg><span>広告スキップ</span>
@@ -163,7 +161,7 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="logic.js?v=0.5.0"></script>
-<script src="app.js?v=0.5.0"></script>
+<script src="logic.js?v=0.5.1"></script>
+<script src="app.js?v=0.5.1"></script>
 </body>
 </html>

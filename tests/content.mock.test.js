@@ -151,6 +151,39 @@ if (!pw) {
     await page.close();
   });
 
+  test('navMove as the FIRST press: starts the highlight and moves in one step (v0.5.1)', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    let links = '';
+    for (let i = 1; i <= 9; i++) links += `<a href="/watch/${i}"><img alt="Video ${i}"></a>`;
+    await loadContent(page, 'https://example.com/grid', `
+      <style>a{display:block;width:100px;height:80px}img{width:100px;height:80px}</style>
+      <div style="display:grid;grid-template-columns:repeat(3,110px);gap:10px">${links}</div>
+      <script>
+        document.querySelectorAll('a').forEach(a => a.addEventListener('click', e => e.preventDefault()));
+      </script>`);
+    const hl = () => page.evaluate(() => {
+      const el = document.querySelector('.vr-nav-highlight');
+      return el ? el.getAttribute('href') : null;
+    });
+    assert.strictEqual(await hl(), null);
+    /* No navStart first: a single navMove must raise the highlight
+       (starting on the first item) AND move right to the 2nd item. */
+    let res = await cmd(page, { command: 'navMove', dir: 'right' });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(await hl(), '/watch/2');
+    await page.waitForFunction(() => {
+      const s = window.__states[window.__states.length - 1];
+      return s && s.payload && s.payload.state.navActive && s.payload.state.navTitle === 'Video 2';
+    }, null, { timeout: 5000 });
+    /* goBack drops the highlight (push a same-document history
+       entry first so back() stays on this page). */
+    await page.evaluate(() => history.pushState({}, '', '#frag'));
+    res = await cmd(page, { command: 'goBack' });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(await hl(), null);
+    await page.close();
+  });
+
   test('youtube lockup markup: nav finds candidates (regression: no-candidate bug)', async (t) => {
     const page = await pageOrSkip(t); if (!page) return;
     let items = '';

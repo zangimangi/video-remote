@@ -168,6 +168,13 @@ function switchToTab(tabId, ackCommand) {
     sendAck({ type: 'ack', ok: false, command: ackCommand, reason: reason });
   }
   if (tabId == null) { nak('no-tab'); return; }
+  /* Leaving a channel drops its candidate highlight (v0.5.1):
+     best-effort navEnd to the tab being left. The content side also
+     clears it on visibilitychange, so this is belt and braces. */
+  var prevTabId = (pinnedTabId != null) ? pinnedTabId : (target ? target.tabId : null);
+  if (prevTabId != null && prevTabId !== tabId) {
+    deliverCommand(prevTabId, { kind: 'vr-command', command: 'navEnd' }).then(function () {}, function () {});
+  }
   chrome.tabs.get(tabId).then(function (tab) {
     return windowTypeFor(tab).then(function (wt) {
       pinnedTabId = tabId;

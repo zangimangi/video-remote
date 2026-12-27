@@ -207,16 +207,32 @@
     return false;
   }
 
-  /* ---------- Selection mode (spatial nav) ----------
-     Targets come from collectVideoItems() -- the same unified
-     extraction as the candidate list -- keeping the DOM elements:
-     YouTube -> renderer elements (click their thumbnail link);
-     generic  -> the video <a> elements themselves. Items are NOT
-     filtered by visibility: the highlight scrolls them into view. */
+  /* ---------- Highlight navigation (spatial nav, always on) ----------
+     There is no mode toggle (v0.5.1): a navMove with no highlight
+     up starts the highlight AND moves in the pressed direction in
+     one step. Targets come from collectVideoItems() -- the same
+     unified extraction as the candidate list -- keeping the DOM
+     elements: YouTube -> renderer elements (click their thumbnail
+     link); generic -> the video <a> elements themselves. Items are
+     NOT filtered by visibility: the highlight scrolls them into
+     view. The highlight clears on select, on goBack, when the tab
+     is hidden (channel switch / target change), and after 30s
+     without a nav operation. */
   var navActive = false;
   var navItems = []; // {el, link, title}
   var navIndex = -1;
   var NAV_HL_CLASS = 'vr-nav-highlight';
+  var NAV_IDLE_MS = 30000;
+  var navIdleTimer = null;
+
+  function navArmIdleTimer() {
+    clearTimeout(navIdleTimer);
+    navIdleTimer = setTimeout(function () {
+      if (!navActive) return;
+      navEndInternal();
+      sendState(true);
+    }, NAV_IDLE_MS);
+  }
 
   function ensureNavStyle() {
     if (document.getElementById('vr-nav-style')) return;
@@ -241,6 +257,8 @@
   }
 
   function navEndInternal() {
+    clearTimeout(navIdleTimer);
+    navIdleTimer = null;
     navClearHighlight();
     navActive = false;
     navItems = [];
@@ -263,6 +281,7 @@
       if (r.width > 0 && r.height > 0) { navIndex = i; break; }
     }
     navApplyHighlight();
+    navArmIdleTimer();
     return true;
   }
 
@@ -334,6 +353,7 @@
         break;
       }
       case 'goBack':
+        navEndInternal();
         history.back();
         result = ok();
         break;
@@ -356,6 +376,7 @@
         var nextIdx = L.navMoveIndex(rects, navIndex, msg.dir);
         if (nextIdx >= 0) navIndex = nextIdx;
         navApplyHighlight();
+        navArmIdleTimer();
         result = ok();
         break;
       }
@@ -393,5 +414,12 @@
     document.addEventListener(ev, function () { sendState(false); }, true);
   });
   document.addEventListener('fullscreenchange', function () { sendState(true); });
+  /* The highlight belongs to the tab being watched: when this tab
+     goes to the background (channel switch on the remote, target
+     change, manual tab switch), drop it so it is not still up when
+     the viewer comes back. */
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && navActive) { navEndInternal(); sendState(true); }
+  });
   sendState(true);
 })();
