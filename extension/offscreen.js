@@ -4,7 +4,8 @@
   var peer = null, conn = null, lastState = null;
 
   function setStatus(peerStatus, remoteConnected) {
-    chrome.storage.local.set({ 'vr-peer-status': peerStatus, 'vr-remote-connected': !!remoteConnected });
+    /* NOTE: offscreen documents do not expose the storage API; persistence is
+       delegated to background.js via the vr-status message below. */
     chrome.runtime.sendMessage({ kind: 'vr-status', peerStatus: peerStatus, remoteConnected: !!remoteConnected }, function () { void chrome.runtime.lastError; });
   }
 

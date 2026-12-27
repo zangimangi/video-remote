@@ -50,5 +50,8 @@ chrome.runtime.onMessage.addListener(function (msg, sender) {
       chrome.tabs.sendMessage(targetTabId, { kind: 'vr-command', command: msg.payload.command, time: msg.payload.time, delta: msg.payload.delta, volume: msg.payload.volume, rate: msg.payload.rate, url: msg.payload.url, id: msg.payload.id }, function () { void chrome.runtime.lastError; });
     }
   }
+  if (msg.kind === 'vr-status') {
+    chrome.storage.local.set({ 'vr-peer-status': msg.peerStatus, 'vr-remote-connected': !!msg.remoteConnected });
+  }
   if (msg.kind === 'vr-popup-init') start();
 });

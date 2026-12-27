@@ -1,4 +1,4 @@
-# Video Remote v0.1.0
+# Video Remote v0.1.1
 
 MacのChromeでモニター再生中の動画を、スマホから遠隔操作するリモコン。
 仕様の正本は `~/workspace/video-remote/SPEC.md`。
@@ -47,4 +47,4 @@ node --test tests/logic.test.js
 - 通信はPeerJS（WebRTC P2P、シグナリングはPeerJS Cloud）。対称NAT同士など環境によっては接続できない場合がある
 - 他サイトの候補・「次へ」はベストエフォート（取れなければ候補は空）
 - DRMサイトではサイト側仕様によりDOM操作が効かない場合がある（回避はしない。通常のDOM操作のみ）
-- 実機2台でのPeerJS接続、実サイトでの動作は未確認（v0.1.0）
+- 実機2台でのPeerJS接続、実サイトでの動作は未確認（v0.1.1時点でも未確認）

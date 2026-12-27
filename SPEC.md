@@ -1,6 +1,6 @@
-# Video Remote 仕様書 v0.1.0
+# Video Remote 仕様書 v0.1.1
 
-作成: 2026-12-27 / 状態: v0.1.0 実装済み
+作成: 2026-12-27 / 状態: v0.1.1 実装済み
 
 - リポジトリ: https://github.com/zangimangi/video-remote
 - 公開URL（GitHub Pages、docs/ 配信想定）: https://zangimangi.github.io/video-remote/
@@ -103,7 +103,7 @@ candidates: `{id, title, thumb, durationText, url, kind}` 最大20件
   - 速度切替: 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2
   - 接続状態表示、切断（切断後は自動再接続を試みる）
 - 候補一覧とURL入力はタブ切替パネル（リモコン／候補／URL）に置き、本体の世界観を壊さない
-- 最下部に小さくバージョン表示（v0.1.0）
+- 最下部に小さくバージョン表示（v0.1.1）
 
 ## PWA（ホーム画面に保存して使う前提）
 
@@ -127,4 +127,4 @@ candidates: `{id, title, thumb, durationText, url, kind}` 最大20件
 
 - 対称NAT同士など環境によっては PeerJS の P2P が成立しない場合がある
 - Netflix等のDRMサイトでは、サイト側の仕様によりDOM操作が効かない場合がある（回避はしない）
-- 実機2台でのPeerJS接続、実サイト（YouTube等）での動作は v0.1.0 時点で未確認
+- 実機2台でのPeerJS接続、実サイト（YouTube等）での動作は v0.1.1 時点で未確認
