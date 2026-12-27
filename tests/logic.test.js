@@ -299,3 +299,41 @@ test('generic candidate pipeline: href filter + dedupe (mock page data)', () => 
   assert.strictEqual(out.length, 1);
   assert.strictEqual(out[0].title, 'Ep 1');
 });
+
+/* ---------- v0.5.0 UI review: titles, brands, rate cycle ---------- */
+test('cleanTitle: strips leading "(n)" notification prefixes only', () => {
+  assert.strictEqual(L.cleanTitle('(3) Some Video - YouTube'), 'Some Video - YouTube');
+  assert.strictEqual(L.cleanTitle('(12) (2) News'), 'News');
+  assert.strictEqual(L.cleanTitle('Normal Title'), 'Normal Title');
+  assert.strictEqual(L.cleanTitle('(abc) Keep'), '(abc) Keep');
+  assert.strictEqual(L.cleanTitle('Video (3) mid'), 'Video (3) mid');
+  assert.strictEqual(L.cleanTitle(''), '');
+  assert.strictEqual(L.cleanTitle(null), '');
+});
+
+test('buildChannelList: channel titles are cleaned', () => {
+  const list = L.buildChannelList(
+    [{ id: 1, title: '(5) Clip - YouTube', url: 'https://www.youtube.com/watch?v=x', favIconUrl: '' }],
+    {}, null);
+  assert.strictEqual(list.length, 1);
+  assert.strictEqual(list[0].title, 'Clip - YouTube');
+});
+
+test('brandFor: known service brand color + initial, fallback for unknown', () => {
+  assert.deepStrictEqual(L.brandFor('youtube', 'YouTube'), { initial: 'Y', color: '#ff0033' });
+  assert.deepStrictEqual(L.brandFor('netflix', 'Netflix'), { initial: 'N', color: '#e50914' });
+  const g = L.brandFor(null, 'videos.example.net');
+  assert.strictEqual(g.initial, 'V');
+  assert.ok(g.color && g.color !== '#ffffff');
+  assert.strictEqual(L.brandFor(null, '').initial, '?');
+});
+
+test('nextRate: cycles 1 -> 1.25 -> 1.5 -> 2 -> 0.5 -> 0.75 -> 1', () => {
+  assert.strictEqual(L.nextRate(1), 1.25);
+  assert.strictEqual(L.nextRate(1.25), 1.5);
+  assert.strictEqual(L.nextRate(1.5), 2);
+  assert.strictEqual(L.nextRate(2), 0.5);
+  assert.strictEqual(L.nextRate(0.5), 0.75);
+  assert.strictEqual(L.nextRate(0.75), 1);
+  assert.strictEqual(L.nextRate(3), 1); // unknown -> back to 1
+});

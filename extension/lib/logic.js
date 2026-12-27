@@ -285,6 +285,52 @@
 
   var NAV_COMMANDS = ['navStart', 'navMove', 'navSelect', 'navEnd'];
 
+  /* ---- Title cleanup (v0.5.0) ----
+     Strip a leading "(<number>)" notification-count prefix, e.g.
+     "(3) Some Video - YouTube" -> "Some Video - YouTube". Repeated
+     prefixes are stripped too. */
+  function cleanTitle(title) {
+    var t = String(title == null ? '' : title);
+    var prev;
+    do {
+      prev = t;
+      t = t.replace(/^\(\d+\)\s*/, '');
+    } while (t !== prev);
+    return t;
+  }
+
+  /* ---- Brand placeholders (v0.5.0) ----
+     When a channel favicon cannot be loaded, the remote shows the
+     service initial on its brand color instead of a blank white box. */
+  var BRAND_COLORS = {
+    youtube: '#ff0033', netflix: '#e50914', primevideo: '#00a8e1',
+    disneyplus: '#113ccf', unext: '#e60012', abema: '#00ba7c',
+    tver: '#00a0e9', hulu: '#1ce783'
+  };
+
+  function brandFor(serviceId, serviceName) {
+    var name = String(serviceName || '');
+    return {
+      initial: name ? name.charAt(0).toUpperCase() : '?',
+      color: (serviceId && BRAND_COLORS[serviceId]) || '#4a4e59'
+    };
+  }
+
+  /* ---- Playback-rate cycle (v0.5.0) ----
+     The rate control is a single cycling button:
+     1 -> 1.25 -> 1.5 -> 2 -> 0.5 -> 0.75 -> 1 ... */
+  var RATE_CYCLE = [1, 1.25, 1.5, 2, 0.5, 0.75];
+
+  function nextRate(current) {
+    var cur = Number(current) || 1;
+    for (var i = 0; i < RATE_CYCLE.length; i++) {
+      if (Math.abs(RATE_CYCLE[i] - cur) < 0.01) {
+        return RATE_CYCLE[(i + 1) % RATE_CYCLE.length];
+      }
+    }
+    return 1;
+  }
+
   /* ---- Channel list (v0.4.0): open tabs as channels ----
      tabs: [{id, title, url, favIconUrl}] (chrome.tabs-shaped, plain data)
      tabStates: {tabId: {hasVideo, playing, title}} from content reports.
@@ -302,7 +348,7 @@
       try { host = new URL(t.url).hostname; } catch (e) { host = ''; }
       out.push({
         tabId: t.id,
-        title: t.title || (st && st.title) || t.url,
+        title: cleanTitle(t.title || (st && st.title) || t.url),
         url: t.url,
         serviceId: svc ? svc.id : null,
         serviceName: svc ? svc.name : host,
@@ -343,7 +389,9 @@
     targetMatchesChannel: targetMatchesChannel,
     NAV_DIRECTIONS: NAV_DIRECTIONS, isNavDirection: isNavDirection,
     navMoveIndex: navMoveIndex, NAV_COMMANDS: NAV_COMMANDS,
-    buildChannelList: buildChannelList, nextChannelIndex: nextChannelIndex
+    buildChannelList: buildChannelList, nextChannelIndex: nextChannelIndex,
+    cleanTitle: cleanTitle, BRAND_COLORS: BRAND_COLORS, brandFor: brandFor,
+    RATE_CYCLE: RATE_CYCLE, nextRate: nextRate
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

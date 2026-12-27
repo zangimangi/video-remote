@@ -24,7 +24,7 @@
     var v = pickVideo();
     var base = {
       title: document.title || '', url: location.href, site: site(),
-      hasVideo: !!v, playing: false, currentTime: 0, duration: 0,
+      hasVideo: !!v, playing: false, buffering: false, currentTime: 0, duration: 0,
       volume: 1, muted: false, playbackRate: 1,
       navActive: navActive,
       navTitle: (navActive && navItems[navIndex]) ? navItems[navIndex].title : '',
@@ -36,6 +36,9 @@
     base.adSkippable = ad.adSkippable;
     if (!v) return base;
     base.playing = !v.paused && !v.ended;
+    /* Buffering (v0.5.0): wants to play but does not have enough data
+       yet, or is in the middle of a seek. Shown on the remote's LCD. */
+    base.buffering = base.playing && (v.readyState < 3 || v.seeking);
     base.currentTime = v.currentTime || 0;
     base.duration = isFinite(v.duration) ? v.duration : 0;
     base.volume = v.volume; base.muted = v.muted; base.playbackRate = v.playbackRate || 1;
