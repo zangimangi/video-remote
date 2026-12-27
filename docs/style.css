@@ -1,12 +1,17 @@
-/* Video Remote - realistic remote control styling v0.5.5
+/* Video Remote - realistic remote control styling v0.5.6
    Layout rules (UI review v0.5.0):
    - one screen, no scrolling on the remote view; frequent controls in
      the lower thumb half, destructive actions (disconnect) at the top
    - color has one meaning each: amber = selected, red = warning.
      The LCD is monochrome so it never competes with the selected color
-   - press feedback is a "sink": scale(.96) + translateY(1px) and the
-     shadow flips from outer to inset, 90ms ease-out; release 150ms,
-     no overshoot, no ripple/glow effects
+   - press feedback is a "sink" expressed ONLY by the shadow flipping
+     from outer to inset, 90ms ease-out; release 150ms, no overshoot,
+     no ripple/glow effects. Buttons NEVER move on press (v0.5.6):
+     the old scale(.96) + translateY(1px) transform overrode the
+     centering transforms of the pad directions and the center
+     button, making them jump toward the bottom-right on every
+     press (seen as a bottom-right afterimage), and any moving
+     element can leave repaint residue on mobile Safari
    - touch-action: manipulation everywhere on the remote (kills
      double-tap zoom and tap delay; pinch zoom stays available) */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -27,18 +32,19 @@ button{font-family:inherit;cursor:pointer;color:inherit}
 input{font-size:16px} /* keep >=16px: prevents iOS focus zoom */
 .version{font-size:12px;color:#8b9099;text-align:center;margin:10px 0 2px;letter-spacing:.15em}
 
-/* Press feedback (shared): sink on press, 90ms out / 150ms back. */
+/* Press feedback (shared): sink on press, 90ms out / 150ms back.
+   Shadow only -- no transform (v0.5.6, see the header note): a
+   transform here would override the translate(-50%,-50%) centering
+   of the pad directions / center button and shift them on press. */
 .remote button,.connect button{
   touch-action:manipulation;user-select:none;-webkit-user-select:none;
-  transition:transform 150ms ease-out,box-shadow 150ms ease-out,background-color 150ms ease-out,color 150ms ease-out,border-color 150ms ease-out;
+  transition:box-shadow 150ms ease-out,background-color 150ms ease-out,color 150ms ease-out,border-color 150ms ease-out;
 }
 .remote button:active,.connect button:active{
-  transform:scale(.96) translateY(1px);
   transition-duration:90ms;transition-timing-function:ease-out;
 }
 /* Awaiting the Mac-side ACK: keep the sunk look until it resolves. */
 .remote button.pending{
-  transform:scale(.96) translateY(1px);
   box-shadow:inset 0 3px 8px rgba(0,0,0,.65),inset 0 -1px 0 rgba(255,255,255,.08)!important;
 }
 /* ACK ok: one short blink back to normal. */
@@ -166,8 +172,9 @@ input{font-size:16px} /* keep >=16px: prevents iOS focus zoom */
 .pad-down{bottom:2px;left:50%;transform:translateX(-50%)}
 .pad-left{left:2px;top:50%;transform:translateY(-50%)}
 .pad-right{right:2px;top:50%;transform:translateY(-50%)}
-.pad-up:active,.pad-down:active{transform:translateX(-50%) scale(.96) translateY(1px)}
-.pad-left:active,.pad-right:active{transform:translateY(-50%) scale(.96) translateY(1px)}
+/* No :active transform on the directions (v0.5.6): the centering
+   translate above is the only transform they ever have, so a press
+   cannot shift them. The sink is the .pad-dir:active shadow. */
 .center-btn{
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
   width:94px;height:94px;border-radius:50%;border:1px solid #666b78;color:#f0f1f5;
@@ -176,10 +183,11 @@ input{font-size:16px} /* keep >=16px: prevents iOS focus zoom */
   display:grid;place-items:center;
 }
 .center-btn:active{
-  transform:translate(-50%,-50%) scale(.96) translateY(1px);
   box-shadow:inset 0 3px 9px rgba(0,0,0,.65)!important;
 }
-.center-btn.pending{transform:translate(-50%,-50%) scale(.96) translateY(1px)}
+/* No .pending transform either (v0.5.6): translate(-50%,-50%) from
+   .center-btn is the center button's only transform, in every
+   state; the shared .pending inset shadow shows the ACK wait. */
 .center-btn .cicon{
   width:38px;height:38px;grid-area:1/1;opacity:0;transform:scale(.8);
   transition:opacity 120ms ease-out,transform 120ms ease-out;pointer-events:none;

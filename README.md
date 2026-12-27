@@ -1,4 +1,4 @@
-# Video Remote v0.5.5
+# Video Remote v0.5.6
 
 MacのChromeでモニター再生中の動画を、スマホから遠隔操作するリモコン。
 仕様の正本は `~/workspace/video-remote/SPEC.md`。
@@ -43,6 +43,10 @@ MacのChromeでモニター再生中の動画を、スマホから遠隔操作�
 node --test tests/logic.test.js tests/popup.test.js tests/background.test.js tests/content.mock.test.js tests/remote.mock.test.js
 ```
 （content.mock.test.js / remote.mock.test.js は playwright-core がある環境でのみ実Chromiumで実行され、無ければスキップ）
+
+## v0.5.6 の変更点
+
+- **ボタンクリック時のアニメーションのブレ（右下への残像）を修正**: 実機報告「全体的に右下に残像が残るイメージ」への対応。実ブラウザで実測したところ、共有の押下 transform（`scale(.96) translateY(1px)`）が、中央寄せ transform を持つボタンの :active / .pending ルールに詳細度で勝って上書きしており、押すたびに中央ボタンが右へ47px・下へ48px、パッド四方向が右または下へ26px跳んで戻っていた（跳ぶ方向が右下だったため残像に見えた）。あわせて、移動する要素＋下方向に強い落影はモバイル Safari の再描画残りの原因にもなる。修正として、押下アニメーションから transform（移動・縮小）を全て外し、沈み込みは box-shadow の外影→内影の切替のみで表現する形に統一した（タイミング 90ms/150ms は維持）。全ボタンで押下前・押下中・応答待ちの位置・大きさ・transform が変わらないことを実ブラウザで実測し、回帰テストを追加した。スライダーのツマミ拡大（ドラッグ中1.3倍）はクリックのアニメーションではないため仕様どおり維持
 
 ## v0.5.5 の変更点
 

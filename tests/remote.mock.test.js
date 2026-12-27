@@ -6,7 +6,11 @@
    center button always displays play/pause -- only its ACTION
    becomes "select" while a highlight is up.
    Covers v0.5.5: the ring directions carry a single "◀" glyph each,
-   rotated per direction; the LCD names pre-playback service screens. */
+   rotated per direction; the LCD names pre-playback service screens.
+   Covers v0.5.6: press feedback is shadow-only -- no button moves
+   in :active or .pending (the old shared scale/translate transform
+   overrode the pad/center centering transforms and made them jump
+   toward the bottom-right, seen as an afterimage). */
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
@@ -299,6 +303,67 @@ if (!pw) {
     /* Page background is the single unified dark color. */
     assert.strictEqual(clip.bodyBg, 'rgb(20, 21, 26)');
     assert.strictEqual(clip.htmlBg, 'rgb(20, 21, 26)');
+    await page.close();
+  });
+
+  test('v0.5.6: pressing a button never moves it (shadow-only sink)', async (t) => {
+    if (!browser) { t.skip('chromium launch failed'); return; }
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await loadRemote(page);
+    await pushState(page, { adPlaying: true, adSkippable: true });
+    await page.evaluate(() => {
+      window.__conn._h.data({ type: 'tabs', tabs: [
+        { tabId: 11, title: 'YouTube title', serviceId: 'youtube', serviceName: 'YouTube', favIconUrl: '', active: true, playing: true }
+      ] });
+    });
+
+    async function measure(sel) {
+      return page.evaluate((s) => {
+        const el = document.querySelector(s);
+        const r = el.getBoundingClientRect();
+        const out = {
+          cx: r.left + r.width / 2, cy: r.top + r.height / 2,
+          w: r.width, h: r.height, transform: getComputedStyle(el).transform
+        };
+        const arrow = el.querySelector('.pad-arrow');
+        if (arrow) out.arrow = getComputedStyle(arrow).transform;
+        return out;
+      }, sel);
+    }
+    function assertSameSpot(sel, base, other, label) {
+      assert.ok(Math.abs(other.cx - base.cx) <= 0.6, sel + ' ' + label + ' cx moved: ' + base.cx + ' -> ' + other.cx);
+      assert.ok(Math.abs(other.cy - base.cy) <= 0.6, sel + ' ' + label + ' cy moved: ' + base.cy + ' -> ' + other.cy);
+      assert.ok(Math.abs(other.w - base.w) <= 0.6, sel + ' ' + label + ' width changed: ' + base.w + ' -> ' + other.w);
+      assert.ok(Math.abs(other.h - base.h) <= 0.6, sel + ' ' + label + ' height changed: ' + base.h + ' -> ' + other.h);
+      assert.strictEqual(other.transform, base.transform, sel + ' ' + label + ' transform changed');
+      if (base.arrow !== undefined) assert.strictEqual(other.arrow, base.arrow, sel + ' ' + label + ' arrow rotated/moved');
+    }
+
+    const targets = ['#disconnectBtn', '#backBtn', '#fwdBtn', '#upBtn', '#downBtn', '#leftBtn', '#rightBtn',
+      '#toggleBtn', '#goBackBtn', '#muteBtn', '#fsBtn', '#nextBtn', '#rateBtn', '#skipAdBtn', '#channelList .channel'];
+    for (const sel of targets) {
+      const base = await measure(sel);
+      /* :active -- real mouse press, released outside the element
+         so no click action fires. */
+      const box = await page.evaluate((s) => {
+        const r = document.querySelector(s).getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }, sel);
+      await page.mouse.move(box.x, box.y);
+      await page.mouse.down();
+      await page.waitForTimeout(260); /* past the 90ms press transition */
+      const act = await measure(sel);
+      await page.mouse.move(4, 4);
+      await page.mouse.up();
+      await page.waitForTimeout(200);
+      assertSameSpot(sel, base, act, ':active');
+      /* .pending -- the ACK-wait state must not move the button either. */
+      await page.evaluate((s) => document.querySelector(s).classList.add('pending'), sel);
+      await page.waitForTimeout(260);
+      const pen = await measure(sel);
+      await page.evaluate((s) => document.querySelector(s).classList.remove('pending'), sel);
+      assertSameSpot(sel, base, pen, '.pending');
+    }
     await page.close();
   });
 }

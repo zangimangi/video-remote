@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.5.5 */
+/* Video Remote - remote client v0.5.6 */
 (function () {
   'use strict';
   var L = window.VRLogic;
