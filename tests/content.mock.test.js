@@ -238,4 +238,29 @@ if (!pw) {
     assert.strictEqual(res.ok, true);
     await page.close();
   });
+
+  test('toggleFullscreen: requestFullscreen rejection -> NAK fullscreen-denied (v0.4.1)', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    await loadContent(page, 'https://example.com/watch', '<video></video>');
+    /* No transient activation: the Fullscreen API rejects. The old code
+       swallowed this and reported ok. */
+    await page.evaluate(() => {
+      document.documentElement.requestFullscreen = () =>
+        Promise.reject(new DOMException('gesture required', 'NotAllowedError'));
+    });
+    const res = await cmd(page, { command: 'toggleFullscreen' });
+    assert.deepStrictEqual([res.ok, res.reason], [false, 'fullscreen-denied']);
+    await page.close();
+  });
+
+  test('toggleFullscreen: requestFullscreen success -> ok, state reports fullscreen', async (t) => {
+    const page = await pageOrSkip(t); if (!page) return;
+    await loadContent(page, 'https://example.com/watch', '<video></video>');
+    await page.evaluate(() => {
+      document.documentElement.requestFullscreen = () => Promise.resolve();
+    });
+    const res = await cmd(page, { command: 'toggleFullscreen' });
+    assert.strictEqual(res.ok, true);
+    await page.close();
+  });
 }

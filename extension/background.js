@@ -107,8 +107,23 @@ function broadcastTabs() {
 
 function relayState(payload) {
   buildChannels().then(function (list) {
-    var out = { type: 'state', state: payload.state, tabs: list };
-    chrome.runtime.sendMessage({ kind: 'vr-to-peer', payload: out }, function () { void chrome.runtime.lastError; });
+    function finish(windowFullscreen) {
+      var st = Object.assign({}, payload.state);
+      /* fullscreen = element fullscreen (from content) OR the window
+         itself being fullscreen (the v0.4.1 fallback path). */
+      if (windowFullscreen) st.fullscreen = true;
+      var out = { type: 'state', state: st, tabs: list };
+      chrome.runtime.sendMessage({ kind: 'vr-to-peer', payload: out }, function () { void chrome.runtime.lastError; });
+    }
+    if (target && target.tabId != null) {
+      chrome.tabs.get(target.tabId).then(function (tab) {
+        return chrome.windows.get(tab.windowId);
+      }).then(function (w) {
+        finish(!!(w && w.state === 'fullscreen'));
+      }).catch(function () { finish(false); });
+    } else {
+      finish(false);
+    }
   });
 }
 
@@ -196,49 +211,104 @@ function findAppWindowTab() {
   }).catch(function () { return null; });
 }
 
-function forwardCommand(payload) {
-  var cmdMsg = {
+function cmdMessage(payload) {
+  return {
     kind: 'vr-command', command: payload.command, time: payload.time, delta: payload.delta,
     volume: payload.volume, rate: payload.rate, dir: payload.dir
   };
-  function nak(reason) {
-    sendAck({ type: 'ack', ok: false, command: payload.command, reason: reason });
+}
+
+/* Deliver a command to a tab. Resolves with the content script's
+   result object, {ok:true,...} when the tab answered without one, or
+   null when delivery failed even after the inject-retry. */
+function deliverCommand(tabId, cmdMsg) {
+  function norm(res) {
+    if (res && typeof res.ok === 'boolean') return res;
+    return { ok: true, command: cmdMsg.command, reason: '' };
   }
-  function deliver(tabId) {
-    chrome.tabs.sendMessage(tabId, cmdMsg).then(function (res) {
-      if (res && typeof res.ok === 'boolean') {
-        sendAck({ type: 'ack', ok: res.ok, command: payload.command, reason: res.reason || '' });
-      } else {
-        sendAck({ type: 'ack', ok: true, command: payload.command, reason: '' });
-      }
-    }).catch(function () {
-      /* Tabs open before the extension loaded have no content script:
-         inject it and retry once before reporting failure. This also
-         covers app-window tabs, which are ordinary tabs for scripting. */
-      chrome.scripting.executeScript({
-        target: { tabId: tabId }, files: ['lib/logic.js', 'content.js']
-      }).then(function () {
-        return chrome.tabs.sendMessage(tabId, cmdMsg);
-      }).then(function (res) {
-        if (res && typeof res.ok === 'boolean') {
-          sendAck({ type: 'ack', ok: res.ok, command: payload.command, reason: res.reason || '' });
-        } else {
-          sendAck({ type: 'ack', ok: true, command: payload.command, reason: '' });
-        }
-      }).catch(function () { nak('send-failed'); });
-    });
-  }
-  loadPin().then(function () {
-    resolveTargetTabId().then(function (tabId) {
-      if (tabId != null) { deliver(tabId); return; }
-      findAppWindowTab().then(function (tab) {
-        if (!tab) { nak('no-target'); return; }
+  return chrome.tabs.sendMessage(tabId, cmdMsg).then(norm).catch(function () {
+    /* Tabs open before the extension loaded have no content script:
+       inject it and retry once before reporting failure. This also
+       covers app-window tabs, which are ordinary tabs for scripting. */
+    return chrome.scripting.executeScript({
+      target: { tabId: tabId }, files: ['lib/logic.js', 'content.js']
+    }).then(function () {
+      return chrome.tabs.sendMessage(tabId, cmdMsg);
+    }).then(norm).catch(function () { return null; });
+  });
+}
+
+/* Resolve which tab a command goes to: the resolved target, else the
+   last-resort app-window tab. Resolves with a tabId or null. */
+function resolveDeliveryTabId() {
+  return loadPin().then(function () {
+    return resolveTargetTabId().then(function (tabId) {
+      if (tabId != null) return tabId;
+      return findAppWindowTab().then(function (tab) {
+        if (!tab) return null;
         target = {
           tabId: tab.id, hasVideo: true, playing: false,
           title: tab.title || '', url: tab.url || '', updatedAt: Date.now(), windowType: 'app'
         };
         persistTarget();
-        deliver(tab.id);
+        return tab.id;
+      });
+    });
+  });
+}
+
+function forwardCommand(payload) {
+  var cmdMsg = cmdMessage(payload);
+  function nak(reason) {
+    sendAck({ type: 'ack', ok: false, command: payload.command, reason: reason });
+  }
+  resolveDeliveryTabId().then(function (tabId) {
+    if (tabId == null) { nak('no-target'); return; }
+    deliverCommand(tabId, cmdMsg).then(function (res) {
+      if (!res) { nak('send-failed'); return; }
+      sendAck({ type: 'ack', ok: res.ok, command: payload.command, reason: res.reason || '' });
+    });
+  });
+}
+
+/* Fullscreen (v0.4.1): two-stage. The content script first tries
+   element fullscreen; Fullscreen API calls from a remote command have
+   no transient activation, so that attempt is rejected
+   ('fullscreen-denied') whenever the page was not touched recently.
+   The fallback toggles the window itself via chrome.windows.update,
+   an extension API that needs no page gesture and also works for
+   app windows. Toggling off works the same way: element fullscreen is
+   exited by content, window fullscreen by the fallback (content's
+   request is denied again, then the window state flips to 'normal'). */
+function windowFullscreenFallback(tabId) {
+  return chrome.tabs.get(tabId).then(function (tab) {
+    if (tab.windowId == null) throw new Error('no-window');
+    return chrome.windows.get(tab.windowId).then(function (w) {
+      var next = (w && w.state === 'fullscreen') ? 'normal' : 'fullscreen';
+      return chrome.windows.update(tab.windowId, { state: next });
+    });
+  });
+}
+
+function handleFullscreenCommand(payload) {
+  var cmdMsg = cmdMessage(payload);
+  function ack(ok, reason) {
+    sendAck({ type: 'ack', ok: ok, command: 'toggleFullscreen', reason: reason || '' });
+  }
+  resolveDeliveryTabId().then(function (tabId) {
+    if (tabId == null) { ack(false, 'no-target'); return; }
+    deliverCommand(tabId, cmdMsg).then(function (res) {
+      if (res && res.ok) { ack(true); return; }
+      if (res && res.reason && res.reason !== 'fullscreen-denied') { ack(false, res.reason); return; }
+      /* Element fullscreen denied (or the page could not be reached):
+         fall back to the window-level toggle. */
+      windowFullscreenFallback(tabId).then(function () {
+        ack(true);
+      }).catch(function () {
+        /* The window toggle failed too: report that, not the element
+           denial that led here. No content answer at all is a plain
+           delivery failure. */
+        ack(false, res ? 'fullscreen-failed' : 'send-failed');
       });
     });
   });
@@ -304,6 +374,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender) {
     if (cmd === 'switchTab') switchToTab(msg.payload.tabId, 'switchTab');
     else if (cmd === 'channelNext') channelStep(1, 'channelNext');
     else if (cmd === 'channelPrev') channelStep(-1, 'channelPrev');
+    else if (cmd === 'toggleFullscreen') handleFullscreenCommand(msg.payload);
     else forwardCommand(msg.payload);
   }
   if (msg.kind === 'vr-status') {

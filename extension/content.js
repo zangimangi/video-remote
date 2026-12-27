@@ -28,7 +28,8 @@
       volume: 1, muted: false, playbackRate: 1,
       navActive: navActive,
       navTitle: (navActive && navItems[navIndex]) ? navItems[navIndex].title : '',
-      adPlaying: false, adSkippable: false
+      adPlaying: false, adSkippable: false,
+      fullscreen: !!document.fullscreenElement
     };
     var ad = adState();
     base.adPlaying = ad.adPlaying;
@@ -277,8 +278,35 @@
 
   var VIDEO_COMMANDS = ['play', 'pause', 'toggle', 'seekTo', 'seekBy', 'setVolume', 'toggleMute', 'setRate'];
 
+  /* Element fullscreen (v0.4.1). requestFullscreen() needs transient
+     activation (a recent user gesture on the page itself); a remote
+     command is not a gesture, so the promise rejects with
+     NotAllowedError whenever the page has not been touched recently.
+     The old code ignored that promise and always reported ok, which is
+     why fullscreen "sometimes worked, sometimes didn't". Now the
+     rejection is reported as reason 'fullscreen-denied' and the
+     background falls back to a window-level fullscreen toggle
+     (chrome.windows.update), which needs no page gesture. */
+  function toggleFullscreenInternal() {
+    function ok() { return { ok: true, command: 'toggleFullscreen', reason: '' }; }
+    function ng() { return { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' }; }
+    try {
+      var p = null;
+      if (document.fullscreenElement) p = document.exitFullscreen();
+      else if (document.documentElement.requestFullscreen) p = document.documentElement.requestFullscreen();
+      else return Promise.resolve(ng());
+      if (p && typeof p.then === 'function') {
+        return p.then(ok, ng);
+      }
+      return Promise.resolve(ok());
+    } catch (e) {
+      return Promise.resolve(ng());
+    }
+  }
+
   /* Returns a result the background forwards to the phone as an ACK/NAK:
-     {ok:true, command} or {ok:false, command, reason}. */
+     {ok:true, command} or {ok:false, command, reason}. toggleFullscreen
+     returns a Promise of a result instead (see above). */
   function execCommand(msg) {
     var v = pickVideo();
     var cmd = msg.command;
@@ -296,10 +324,7 @@
       case 'toggleMute': v.muted = !v.muted; result = ok(); break;
       case 'setRate': if (isFinite(msg.rate)) { v.playbackRate = msg.rate; result = ok(); } else result = ng('bad-arg'); break;
       case 'toggleFullscreen':
-        if (document.fullscreenElement) document.exitFullscreen();
-        else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
-        result = ok();
-        break;
+        return toggleFullscreenInternal();
       case 'next': {
         var moved = isYouTube() ? ytNext() : (genericNext() || (lastCandidates.length && (location.href = lastCandidates[0].url)));
         result = moved ? ok() : ng('no-next');
@@ -351,7 +376,12 @@
 
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (msg && msg.kind === 'vr-command') {
-      sendResponse(execCommand(msg));
+      var r = execCommand(msg);
+      if (r && typeof r.then === 'function') {
+        r.then(function (res) { sendResponse(res); });
+        return true; /* async response */
+      }
+      sendResponse(r);
     }
   });
 
@@ -359,5 +389,6 @@
   ['play', 'pause', 'timeupdate', 'volumechange', 'ratechange', 'loadedmetadata'].forEach(function (ev) {
     document.addEventListener(ev, function () { sendState(false); }, true);
   });
+  document.addEventListener('fullscreenchange', function () { sendState(true); });
   sendState(true);
 })();

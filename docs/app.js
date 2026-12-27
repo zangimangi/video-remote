@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.4.0 */
+/* Video Remote - remote client v0.4.1 */
 (function () {
   'use strict';
   var L = window.VRLogic;
@@ -111,7 +111,9 @@
     'no-tab': 'タブがありません',
     'send-failed': '送信に失敗しました', 'unknown-command': '不明なコマンドです',
     'no-candidate': '候補がありません', 'no-next': '次の動画がありません',
-    'bad-arg': '引数が不正です'
+    'bad-arg': '引数が不正です',
+    'fullscreen-denied': '全画面が許可されませんでした',
+    'fullscreen-failed': '全画面の切替に失敗しました'
   };
 
   function showCmdStatus(text) {
@@ -202,6 +204,7 @@
       $('volSlider').value = Math.round((s.muted ? 0 : (s.volume || 0)) * 100);
       $('volVal').textContent = Math.round((s.volume || 0) * 100);
     }
+    $('fsBtn').classList.toggle('active', !!s.fullscreen);
     $('muteLabel').textContent = s.muted ? '消音中' : '消音';
     $('muteX').hidden = !s.muted;
     if (typeof s.navActive === 'boolean') setNavModeUI(s.navActive);

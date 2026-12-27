@@ -1,6 +1,6 @@
-# Video Remote 仕様書 v0.4.0
+# Video Remote 仕様書 v0.4.1
 
-作成: 2026-12-27 / 状態: v0.4.0 実装済み
+作成: 2026-12-27 / 状態: v0.4.1 実装済み
 
 - リポジトリ: https://github.com/zangimangi/video-remote
 - 公開URL（GitHub Pages、docs/ 配信想定）: https://zangimangi.github.io/video-remote/
@@ -46,7 +46,7 @@ MacのChrome（モニター接続）で再生中の動画を、スマホのブ�
 - content script はコマンド実行結果 `{ok, command, reason}` を返す（reason例: `no-video` / `unknown-command` / `no-candidate` / `no-next`）
 - background は結果を `{type:'ack', ok, command, reason}` としてスマホへ中継。対象タブなし（`no-target`）・タブ送信失敗（`send-failed`、content script 未注入のタブへは scripting で注入して1回再試行）の場合もNAKを返す
 - スマホ側はコマンド送信後2秒以内にACKが来なければ「Mac側に届きませんでした」を小さく表示。NAK時は「Mac側で実行できませんでした（理由）」を表示。ACK（ok）で通常表示に戻る
-- その他の理由: `no-skip-button`（「スキップできる広告ではありません」）、`no-tab`（チャンネル切替先のタブが無い／チャンネルが無い）
+- その他の理由: `no-skip-button`（「スキップできる広告ではありません」）、`no-tab`（チャンネル切替先のタブが無い／チャンネルが無い）、`fullscreen-denied`（要素フルスクリーンが許可されなかった。background がウィンドウ全画面へフォールバックするため通常はスマホに届かない）、`fullscreen-failed`（ウィンドウ全画面への切替も失敗した）
 
 ### 状態（拡張 → リモコン）
 
@@ -58,6 +58,7 @@ state:
 - `hasVideo`（対象 `<video>` が無い場合は false）
 - `navActive` / `navTitle`（選択モード中か、選択中の候補タイトル）
 - `adPlaying` / `adSkippable`（広告再生中か、スキップボタンがあるか）
+- `fullscreen`（v0.4.1: 要素フルスクリーン中 `document.fullscreenElement` あり、または対象ウィンドウが全画面状態。background がウィンドウ状態をマージする）
 
 候補データは v0.4.0 からスマホへ送らない（選択モードと next フォールバックのための content 内部処理としてのみ使う）。
 
@@ -73,7 +74,7 @@ state:
 | setVolume | volume（0..1） | 音量 |
 | toggleMute | - | ミュート切替 |
 | setRate | rate | 再生速度 |
-| toggleFullscreen | - | document.documentElement に対して切替 |
+| toggleFullscreen | - | 要素フルスクリーンを試し、拒否されたらウィンドウ全画面へフォールバック（「全画面」節） |
 | next | - | 下記「次へ」仕様 |
 | goBack | - | 対象タブで `history.back()` |
 | skipAd | - | ページ上の広告スキップボタンをクリック。無ければNAK `no-skip-button` |
@@ -169,6 +170,15 @@ v0.3.0 の「固定サービスから選ぶチャンネル（setChannel）」は
 - 汎用: 「次へ」系ボタンのクリック → 先頭候補への遷移
 - クリック／遷移できたらACK、できなければ理由付きNAK（`no-next`）
 
+## 全画面（v0.4.1で修正）
+
+リモコンからの `toggleFullscreen` は二段構え:
+
+1. **要素フルスクリーン（content）**: `document.fullscreenElement` があれば `exitFullscreen()`、なければ `document.documentElement.requestFullscreen()`。Fullscreen API はページ側の transient activation（最近のユーザー操作）がないと NotAllowedError で拒否されるため、遠隔コマンドではページを最近触っていないと失敗する。成否は Promise で正しく判定し、拒否時は理由 `fullscreen-denied` を返す（v0.4.0 までは Promise を無視して常に成功を返していたため、無言で効かないことがあった）
+2. **ウィンドウ全画面（background、フォールバック）**: `fullscreen-denied` の場合、background が対象タブのウィンドウを `chrome.windows.get` で判定し、`chrome.windows.update(windowId, {state:'fullscreen'|'normal'})` で切り替える。拡張APIなのでジェスチャー不要で確実に効き、アプリウィンドウ（windowType 'app'）でも同じ経路を使う。ウィンドウ切替にも失敗した場合は理由 `fullscreen-failed` のNAKを返す
+
+注意: ウィンドウ全画面はページ全体の全画面であり、動画要素だけのフルスクリーンとは見え方が異なる（ツールバー等が消えた通常ページ表示）。解除も同じ経路: 要素フルスクリーン中は content が解除し、ウィンドウ全画面中は content の要求が再度拒否されてフォールバックが 'normal' に戻す。
+
 ## アプリウィンドウ対応
 
 - Chromeの「アプリとしてインストール」した動画ページ（アプリウィンドウ、windowType: 'app'）のタブも通常タブと同等に扱う。対象選択・復元・配送・チャンネル一覧の経路で windowType やウィンドウ種別による絞り込みはしない
@@ -192,7 +202,7 @@ v0.3.0 の「固定サービスから選ぶチャンネル（setChannel）」は
   - ボタン群2: 広告スキップ（スキップ可能なときだけ表示）/ 戻る / 選択モード切替
   - 速度切替: 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2
   - 接続状態表示、切断（切断後は自動再接続を試みる）
-- 最下部に小さくバージョン表示（v0.4.0）
+- 最下部に小さくバージョン表示（v0.4.1）
 - コマンド未達／実行不可のときは LCD 下に小さくステータス表示（ACK/NAKフィードバック）
 
 v0.4.0 で廃止したUI: 候補タブ（候補一覧表示）、URLタブ（URL入力）、サービスタブ（固定サービスボタン）、音量＋/－ボタン（十字上下の音量割り当ても含む）。
@@ -213,7 +223,14 @@ v0.4.0 で廃止したUI: 候補タブ（候補一覧表示）、URLタブ（URL
 
 ## 資産バージョン運用
 
-- リモコン側の CSS/JS 参照に `?v=` を付け、更新時はバージョンを上げる（例 `app.js?v=0.4.0`）。表示バージョンと揃える。
+- リモコン側の CSS/JS 参照に `?v=` を付け、更新時はバージョンを上げる（例 `app.js?v=0.4.1`）。表示バージョンと揃える。
+
+## v0.4.1 の変更点
+
+ユーザー報告（2026-12-27）「全画面が効かないことがある」への修正:
+
+1. **原因**: Fullscreen API の transient activation 要求。遠隔コマンドはページ側ジェスチャーにならないため、Mac側ページを最近操作したかどうかで `requestFullscreen()` の成否が変わった。加えて旧実装はその Promise の拒否を握り潰し、失敗しても成功（ACK）を返していた
+2. **修正**: content が要素フルスクリーンの成否を正しく返し（拒否=`fullscreen-denied`）、background が `chrome.windows.update` のウィンドウ全画面へフォールバックする二段構えにした（詳細は「全画面」節）。state に `fullscreen` を追加し、リモコンの全画面ボタンに状態を反映する
 
 ## v0.4.0 の変更点
 
@@ -239,3 +256,4 @@ v0.4.0 で廃止したUI: 候補タブ（候補一覧表示）、URLタブ（URL
 - Netflix等のDRMサイトでは、サイト側の仕様によりDOM操作が効かない場合がある（回避はしない）
 - 実機2台でのPeerJS接続、実サイト（YouTube等）での動作は未確認
 - v0.4.0 のチャンネル切替（前面化・固定）と選択モードの実機動作は未確認
+- v0.4.1 の全画面トグル（要素→ウィンドウのフォールバック含む）の実機動作は未確認

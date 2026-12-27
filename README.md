@@ -1,4 +1,4 @@
-# Video Remote v0.4.0
+# Video Remote v0.4.1
 
 MacのChromeでモニター再生中の動画を、スマホから遠隔操作するリモコン。
 仕様の正本は `~/workspace/video-remote/SPEC.md`。
@@ -43,6 +43,12 @@ node --test tests/logic.test.js tests/popup.test.js tests/background.test.js tes
 ```
 （content.mock.test.js は playwright-core がある環境でのみ実Chromiumで実行され、無ければスキップ）
 
+## v0.4.1 の変更点
+
+- **全画面が効かないことがある問題の修正**: Fullscreen API はページ側のユーザー操作（transient activation）がないと `requestFullscreen()` が NotAllowedError で拒否される。リモコンからの遠隔コマンドはジェスチャーにならないため、Mac側ページを最近触ったかどうかで効いたり効かなかったりした。旧実装はその Promise の失敗を握り潰して成功（ACK）を返していたため、無言で効かない状態だった
+- 修正は二段構え: (1) content が要素フルスクリーンを試し、成否を正しく返す（拒否時は理由 `fullscreen-denied`）。(2) 拒否されたら background が `chrome.windows.update` でウィンドウ自体を全画面⇄通常に切り替える（拡張APIなのでジェスチャー不要、アプリウィンドウでも同じ経路）。ウィンドウ切替も失敗した場合は理由付きNAKを返す
+- state に `fullscreen`（要素フルスクリーン中、またはウィンドウが全画面）を追加し、リモコンの「全画面」ボタンに状態を反映する
+
 ## v0.4.0 の変更点
 
 - **チャンネル＝開いているタブ**: 開いている動画サービスのタブ（または動画のあるタブ）を自動取得し、リモコン本体のチャンネル欄に CH番号付きで一覧表示。タップでMac側のタブを前面化して操作対象に固定し、CH＋/CH－で巡回できる。v0.3.0 の固定サービスによるチャンネル選択（サービスホームボタン）は廃止
@@ -82,3 +88,4 @@ node --test tests/logic.test.js tests/popup.test.js tests/background.test.js tes
 - DRMサイトではサイト側仕様によりDOM操作が効かない場合がある（回避はしない。通常のDOM操作のみ）
 - 実機2台でのPeerJS接続、実サイトでの動作、QR接続は未確認
 - v0.4.0 のチャンネル切替と選択モードの実機動作は未確認
+- v0.4.1 の全画面トグル（要素→ウィンドウのフォールバック含む）の実機動作は未確認

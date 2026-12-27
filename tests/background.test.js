@@ -11,12 +11,14 @@ const vm = require('node:vm');
 const EXT = path.join(__dirname, '..', 'extension');
 const tick = (ms) => new Promise((r) => setTimeout(r, ms || 30));
 
-function makeEnv() {
+function makeEnv(opts) {
+  opts = opts || {};
   const store = {};
   const sent = [];        // runtime.sendMessage payloads
   const tabMessages = []; // chrome.tabs.sendMessage calls
   const tabUpdates = [];  // chrome.tabs.update calls
   const winUpdates = [];  // chrome.windows.update calls
+  const winState = { state: opts.windowState || 'normal' };
   const listeners = { message: null, removed: null };
   const tabs = [
     { id: 11, windowId: 1, title: 'YT Video - YouTube', url: 'https://www.youtube.com/watch?v=1', favIconUrl: 'yt.ico', lastAccessed: 300 },
@@ -48,7 +50,12 @@ function makeEnv() {
         const t = tabs.find((x) => x.id === id);
         return t ? Promise.resolve(t) : Promise.reject(new Error('no tab'));
       },
-      sendMessage: (id, msg) => { tabMessages.push({ tabId: id, msg }); return Promise.resolve({ ok: true, command: msg.command, reason: '' }); },
+      sendMessage: (id, msg) => {
+        tabMessages.push({ tabId: id, msg });
+        const r = typeof opts.contentResult === 'function' ? opts.contentResult(msg)
+          : (opts.contentResult || { ok: true, command: msg.command, reason: '' });
+        return Promise.resolve(r);
+      },
       update: (id, props) => { tabUpdates.push({ tabId: id, props }); return Promise.resolve({}); },
       onRemoved: { addListener: (fn) => { listeners.removed = fn; } },
       onCreated: { addListener: () => {} },
@@ -56,8 +63,13 @@ function makeEnv() {
       onActivated: { addListener: () => {} }
     },
     windows: {
-      get: (id) => Promise.resolve({ type: id === 2 ? 'app' : 'normal' }),
-      update: (id, props) => { winUpdates.push({ windowId: id, props }); return Promise.resolve({}); }
+      get: (id) => Promise.resolve({ type: id === 2 ? 'app' : 'normal', state: winState.state }),
+      update: (id, props) => {
+        winUpdates.push({ windowId: id, props });
+        if (opts.winUpdateFails) return Promise.reject(new Error('windows.update failed'));
+        if (props && props.state) winState.state = props.state;
+        return Promise.resolve({});
+      }
     },
     scripting: { executeScript: () => Promise.resolve([]) },
     offscreen: { createDocument: () => Promise.resolve() }
@@ -69,7 +81,7 @@ function makeEnv() {
   };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(EXT, 'background.js'), 'utf8'), ctx, { filename: 'background.js' });
-  return { store, sent, tabMessages, tabUpdates, winUpdates, listeners, tabs, chrome };
+  return { store, sent, tabMessages, tabUpdates, winUpdates, winState, listeners, tabs, chrome };
 }
 
 function stateMsg(env, tabId, state) {
@@ -192,4 +204,83 @@ test('closing the pinned tab clears the pin and the target', async () => {
   await tick(50);
   assert.strictEqual(env.store['vr-pinned-tab'], undefined);
   assert.strictEqual(env.store['vr-target'], undefined);
+});
+
+/* ---------- v0.4.1 fullscreen: element first, window fallback ---------- */
+
+function fsStateUpdates(env) {
+  return env.winUpdates.filter((u) => u.props && u.props.state);
+}
+
+test('toggleFullscreen: element fullscreen ok -> ACK ok, no window toggle', async () => {
+  const env = makeEnv({ contentResult: { ok: true, command: 'toggleFullscreen', reason: '' } });
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+  assert.strictEqual(fsStateUpdates(env).length, 0);
+});
+
+test('toggleFullscreen: element denied -> window fullscreen fallback, and back to normal', async () => {
+  const env = makeEnv({ contentResult: { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' } });
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  let ups = fsStateUpdates(env);
+  assert.strictEqual(ups.length, 1);
+  assert.strictEqual(ups[0].windowId, 1);
+  assert.strictEqual(ups[0].props.state, 'fullscreen');
+  assert.strictEqual(env.winState.state, 'fullscreen');
+  let acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+
+  /* Toggle again while the window is fullscreen: content denies again
+     (no element fullscreen to exit), fallback flips the window back. */
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  ups = fsStateUpdates(env);
+  assert.strictEqual(ups.length, 2);
+  assert.strictEqual(ups[1].props.state, 'normal');
+  assert.strictEqual(env.winState.state, 'normal');
+  acks = peerPayloads(env, 'ack');
+  assert.strictEqual(acks.filter((a) => a.command === 'toggleFullscreen' && a.ok).length, 2);
+});
+
+test('toggleFullscreen: element denied and window toggle fails -> NAK fullscreen-failed', async () => {
+  const env = makeEnv({
+    contentResult: { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' },
+    winUpdateFails: true
+  });
+  stateMsg(env, 11, YT_STATE);
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && !a.ok && a.reason === 'fullscreen-failed'));
+});
+
+test('toggleFullscreen: app-window tab also uses the window fallback', async () => {
+  const env = makeEnv({ contentResult: { ok: false, command: 'toggleFullscreen', reason: 'fullscreen-denied' } });
+  stateMsg(env, 13, CLIP_STATE); // tab 13 lives in window 2 (type 'app')
+  await tick(50);
+  peerCmd(env, { command: 'toggleFullscreen' });
+  await tick(50);
+  const ups = fsStateUpdates(env);
+  assert.strictEqual(ups.length, 1);
+  assert.strictEqual(ups[0].windowId, 2);
+  assert.strictEqual(ups[0].props.state, 'fullscreen');
+  const acks = peerPayloads(env, 'ack');
+  assert.ok(acks.some((a) => a.command === 'toggleFullscreen' && a.ok));
+});
+
+test('state relay: window fullscreen is reflected as state.fullscreen', async () => {
+  const env = makeEnv({ windowState: 'fullscreen' });
+  stateMsg(env, 11, Object.assign({}, YT_STATE, { fullscreen: false }));
+  await tick(50);
+  const states = peerPayloads(env, 'state');
+  assert.strictEqual(states.length, 1);
+  assert.strictEqual(states[0].state.fullscreen, true);
 });
