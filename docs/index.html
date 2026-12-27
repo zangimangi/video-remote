@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=0.5.2">
+<link rel="stylesheet" href="style.css?v=0.5.3">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
       <p id="iosInstallHint" class="install-hint" hidden>共有ボタン →「ホーム画面に追加」でアプリとして使えます</p>
     </div>
   </div>
-  <p class="version">v0.5.2</p>
+  <p class="version">v0.5.3</p>
 </section>
 
 <!-- リモコン画面（単一画面・スクロールなし、v0.5.0） -->
@@ -51,17 +51,14 @@
       </div>
     </div>
 
-    <!-- チャンネル: 横スクロールのチップ列＋CHロッカー -->
+    <!-- チャンネル: タブのファビコンのみのボタン列（1行・スクロールなし。
+         動画サービスのみ表示、はみ出し分は隠す。v0.5.3） -->
     <div class="ch-row">
-      <div id="channelList" class="channel-chips" role="listbox" aria-label="チャンネル"></div>
-      <div class="ch-rocker" aria-label="チャンネル切替">
-        <button id="chPrevBtn" class="rocker-top" aria-label="前のチャンネル">CH−</button>
-        <button id="chNextBtn" class="rocker-bottom" aria-label="次のチャンネル">CH＋</button>
-      </div>
+      <div id="channelList" class="channel-icons" role="listbox" aria-label="チャンネル"></div>
     </div>
     <p id="channelEmpty" class="ch-empty" hidden>開いている動画タブはありません</p>
 
-    <!-- 操作段: CHロッカー相当は上段へ分離済み。左=マイナス側半月、中央=円形パッド、右=プラス側半月 -->
+    <!-- 操作段: 左=マイナス側半月、中央=円形パッド、右=プラス側半月 -->
     <div class="pad-row">
       <button class="half-btn" id="backBtn" aria-label="10秒戻る">
         <svg viewBox="0 0 24 24"><path d="M11 5L3 12l8 7zM21 5l-8 7 8 7z" fill="currentColor"/></svg><span>-10秒</span>
@@ -161,7 +158,7 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="logic.js?v=0.5.2"></script>
-<script src="app.js?v=0.5.2"></script>
+<script src="logic.js?v=0.5.3"></script>
+<script src="app.js?v=0.5.3"></script>
 </body>
 </html>

@@ -337,3 +337,25 @@ test('nextRate: cycles 1 -> 1.25 -> 1.5 -> 2 -> 0.5 -> 0.75 -> 1', () => {
   assert.strictEqual(L.nextRate(0.75), 1);
   assert.strictEqual(L.nextRate(3), 1); // unknown -> back to 1
 });
+
+/* ---------- v0.5.3: channel display filter (services first) ---------- */
+test('displayChannels: only known services are shown when any exist', () => {
+  const list = [
+    { tabId: 11, serviceId: 'youtube' },
+    { tabId: 12, serviceId: null },
+    { tabId: 13, serviceId: 'netflix' },
+    { tabId: 14, serviceId: null }
+  ];
+  assert.deepStrictEqual(L.displayChannels(list).map(c => c.tabId), [11, 13]); // order preserved
+});
+
+test('displayChannels: falls back to all channels when no service tab is open', () => {
+  const list = [
+    { tabId: 21, serviceId: null },
+    { tabId: 22, serviceId: null }
+  ];
+  assert.deepStrictEqual(L.displayChannels(list).map(c => c.tabId), [21, 22]);
+  assert.deepStrictEqual(L.displayChannels([]), []);
+  assert.deepStrictEqual(L.displayChannels(null), []);
+  assert.deepStrictEqual(L.displayChannels(undefined), []);
+});

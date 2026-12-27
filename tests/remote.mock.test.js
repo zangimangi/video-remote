@@ -140,4 +140,90 @@ if (!pw) {
     await ack(page, 'toggle');
     await page.close();
   });
+
+  test('v0.5.3: channels are icon-only buttons, services only, no rocker, no scroll', async (t) => {
+    if (!browser) { t.skip('chromium launch failed'); return; }
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await loadRemote(page);
+
+    /* The CH rocker is gone. */
+    assert.strictEqual(await page.evaluate(() => document.getElementById('chPrevBtn')), null);
+    assert.strictEqual(await page.evaluate(() => document.getElementById('chNextBtn')), null);
+
+    function pushTabs(tabs) {
+      return page.evaluate((tb) => { window.__conn._h.data({ type: 'tabs', tabs: tb }); }, tabs);
+    }
+    function chan(tabId, serviceId, serviceName, active) {
+      return { tabId, title: serviceName + ' title', serviceId, serviceName, favIconUrl: '', active: !!active, playing: false };
+    }
+
+    /* Mixed list: only the known services are displayed. */
+    await pushTabs([
+      chan(11, 'youtube', 'YouTube', true),
+      chan(12, null, 'videos.example.net', false),
+      chan(13, 'netflix', 'Netflix', false)
+    ]);
+    let info = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('#channelList .channel'));
+      return {
+        count: btns.length,
+        withTextParts: btns.filter((b) => b.querySelector('.ch-num, .ch-title, .ch-texts')).length,
+        labels: btns.map((b) => b.getAttribute('aria-label')),
+        activeCount: btns.filter((b) => b.classList.contains('active')).length,
+        overflowX: getComputedStyle(document.getElementById('channelList')).overflowX,
+        overflowY: getComputedStyle(document.getElementById('channelList')).overflowY
+      };
+    });
+    assert.strictEqual(info.count, 2);
+    assert.strictEqual(info.withTextParts, 0);
+    assert.deepStrictEqual(info.labels, ['YouTube', 'Netflix']);
+    assert.strictEqual(info.activeCount, 1);
+    assert.strictEqual(info.overflowX, 'hidden');
+
+    /* Tapping an icon switches the tab. */
+    await page.click('#channelList .channel:nth-child(2)');
+    const sent = await page.evaluate(() => window.__sent.filter((o) => o.command === 'switchTab'));
+    assert.strictEqual(sent.length, 1);
+    assert.strictEqual(sent[0].tabId, 13);
+    await ack(page, 'switchTab');
+
+    /* Fallback: with no service tabs, generic video tabs are shown. */
+    await pushTabs([chan(21, null, 'videos.example.net', false), chan(22, null, 'media.example.org', true)]);
+    info = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('#channelList .channel'));
+      return { count: btns.length, labels: btns.map((b) => b.getAttribute('aria-label')) };
+    });
+    assert.strictEqual(info.count, 2);
+    assert.deepStrictEqual(info.labels, ['videos.example.net', 'media.example.org']);
+
+    /* Many channels (10): single row, overflow clipped, no wrap,
+       no horizontal scrolling of the row, layout height unchanged. */
+    const many = [];
+    const svc = [['youtube', 'YouTube'], ['netflix', 'Netflix'], ['primevideo', 'Prime Video'], ['disneyplus', 'Disney+'],
+      ['unext', 'U-NEXT'], ['abema', 'ABEMA'], ['tver', 'TVer'], ['hulu', 'Hulu'], ['youtube', 'YouTube'], ['netflix', 'Netflix']];
+    svc.forEach((s, i) => many.push(chan(100 + i, s[0], s[1], i === 0)));
+    await pushTabs(many);
+    const clip = await page.evaluate(() => {
+      const list = document.getElementById('channelList');
+      const btns = Array.from(list.querySelectorAll('.channel'));
+      const tops = new Set(btns.map((b) => b.offsetTop));
+      const listRect = list.getBoundingClientRect();
+      const lastRect = btns[btns.length - 1].getBoundingClientRect();
+      return {
+        count: btns.length, rows: tops.size,
+        lastBeyond: lastRect.right > listRect.right + 1,
+        overflowX: getComputedStyle(list).overflowX,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        htmlBg: getComputedStyle(document.documentElement).backgroundColor
+      };
+    });
+    assert.strictEqual(clip.count, 10);
+    assert.strictEqual(clip.rows, 1); // never wraps to a second row
+    assert.strictEqual(clip.lastBeyond, true); // excess is clipped, not shrunk/wrapped
+    assert.strictEqual(clip.overflowX, 'hidden'); // no scrolling
+    /* Page background is the single unified dark color. */
+    assert.strictEqual(clip.bodyBg, 'rgb(20, 21, 26)');
+    assert.strictEqual(clip.htmlBg, 'rgb(20, 21, 26)');
+    await page.close();
+  });
 }

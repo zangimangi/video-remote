@@ -1,4 +1,4 @@
-/* Video Remote - remote client v0.5.2 */
+/* Video Remote - remote client v0.5.3 */
 (function () {
   'use strict';
   var L = window.VRLogic;
@@ -189,24 +189,27 @@
     pending[cmd] = entry;
   }
 
-  /* ---------- channels: open tabs as horizontal chips (v0.5.0) ---------- */
+  /* ---------- channels: tab favicons as icon buttons (v0.5.3) ----------
+     One non-scrolling row of icon-only buttons (no CH numbers, no
+     titles, no CH+/- rocker). Only known video services are shown;
+     generic video tabs appear only as a fallback when no service
+     tab is open (L.displayChannels). Buttons that do not fit the
+     row are clipped by CSS overflow, never wrapped or scrolled. */
   var lastChannelKey = '';
   function renderChannels(list) {
-    var key = list.map(function (c) { return c.tabId + ':' + (c.active ? 1 : 0) + ':' + c.title; }).join('|');
+    var shown = L.displayChannels(list);
+    var key = shown.map(function (c) { return c.tabId + ':' + (c.active ? 1 : 0) + ':' + (c.favIconUrl || ''); }).join('|');
     var ul = $('channelList');
-    $('channelEmpty').hidden = list.length > 0;
+    $('channelEmpty').hidden = shown.length > 0;
     if (key === lastChannelKey) return;
     lastChannelKey = key;
     ul.textContent = '';
-    list.forEach(function (ch, i) {
+    shown.forEach(function (ch) {
       var btn = document.createElement('button');
       btn.className = 'channel' + (ch.active ? ' active' : '');
       btn.setAttribute('role', 'option');
       btn.setAttribute('aria-selected', ch.active ? 'true' : 'false');
-      var num = document.createElement('span');
-      num.className = 'ch-num';
-      num.textContent = 'CH' + (i + 1);
-      btn.appendChild(num);
+      btn.setAttribute('aria-label', ch.serviceName || L.cleanTitle(ch.title || '') || 'チャンネル');
       /* favicon, or a brand-colored initial placeholder (never a
          blank white box when the favicon fails to load). */
       var brand = L.brandFor(ch.serviceId, ch.serviceName);
@@ -225,16 +228,6 @@
         img.hidden = true;
         btn.insertBefore(img, ph);
       }
-      var title = document.createElement('span');
-      title.className = 'ch-title';
-      title.textContent = L.cleanTitle(ch.title || '');
-      btn.appendChild(title);
-      if (ch.playing) {
-        var pl = document.createElement('span');
-        pl.className = 'ch-playing';
-        pl.textContent = '▶';
-        btn.appendChild(pl);
-      }
       btn.addEventListener('click', function () {
         /* Switching channels drops any highlight on the old tab. */
         setHighlightUI(false);
@@ -242,14 +235,7 @@
       });
       ul.appendChild(btn);
     });
-    var activeEl = ul.querySelector('.channel.active');
-    if (activeEl && activeEl.scrollIntoView) {
-      try { activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
-    }
   }
-
-  $('chPrevBtn').addEventListener('click', function () { setHighlightUI(false); send({ command: 'channelPrev' }, $('chPrevBtn')); });
-  $('chNextBtn').addEventListener('click', function () { setHighlightUI(false); send({ command: 'channelNext' }, $('chNextBtn')); });
 
   /* ---------- LCD: the single place for state ---------- */
   function setLcdState(text) { $('lcdState').textContent = text; }

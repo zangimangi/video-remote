@@ -360,6 +360,17 @@
     return out;
   }
 
+  /* ---- Channel display filter (v0.5.3) ----
+     The remote's channel row shows icon buttons for known video
+     services only. When no service tab is among the channels, fall
+     back to the full list (generic video tabs) so the row still
+     offers the open video tabs. Order is preserved. */
+  function displayChannels(list) {
+    var all = list || [];
+    var svc = all.filter(function (c) { return !!(c && c.serviceId); });
+    return svc.length ? svc : all.slice();
+  }
+
   /* Index of the next/previous channel in the list, wrapping around.
      When the current tab is not in the list, +1 starts at the first
      channel and -1 at the last. -1 when the list is empty. */
@@ -389,7 +400,7 @@
     targetMatchesChannel: targetMatchesChannel,
     NAV_DIRECTIONS: NAV_DIRECTIONS, isNavDirection: isNavDirection,
     navMoveIndex: navMoveIndex, NAV_COMMANDS: NAV_COMMANDS,
-    buildChannelList: buildChannelList, nextChannelIndex: nextChannelIndex,
+    buildChannelList: buildChannelList, displayChannels: displayChannels, nextChannelIndex: nextChannelIndex,
     cleanTitle: cleanTitle, BRAND_COLORS: BRAND_COLORS, brandFor: brandFor,
     RATE_CYCLE: RATE_CYCLE, nextRate: nextRate
   };
