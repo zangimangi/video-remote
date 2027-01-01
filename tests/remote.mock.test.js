@@ -10,7 +10,12 @@
    Covers v0.5.6: press feedback is shadow-only -- no button moves
    in :active or .pending (the old shared scale/translate transform
    overrode the pad/center centering transforms and made them jump
-   toward the bottom-right, seen as an afterimage). */
+   toward the bottom-right, seen as an afterimage).
+   Covers v0.5.7: the LCD has fixed geometry -- its box, the time
+   column's left edge, the rate's center and the state column's
+   right edge are identical in every state (the old space-between
+   flex let a long state text wrap and grow the LCD, and let the
+   columns drift with digit/wording changes). */
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
@@ -303,6 +308,74 @@ if (!pw) {
     /* Page background is the single unified dark color. */
     assert.strictEqual(clip.bodyBg, 'rgb(20, 21, 26)');
     assert.strictEqual(clip.htmlBg, 'rgb(20, 21, 26)');
+    await page.close();
+  });
+
+  test('v0.5.7: LCD geometry is fixed across every state', async (t) => {
+    if (!browser) { t.skip('chromium launch failed'); return; }
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await loadRemote(page);
+
+    async function measure() {
+      return page.evaluate(() => {
+        function box(sel) { const r = document.querySelector(sel).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }
+        const lcd = box('#lcdBox'), time = box('#lcdTime'), rate = box('#lcdRate'), state = box('#lcdState');
+        return {
+          lcd, metaH: box('.lcd-meta').h, titleH: box('#nowTitle').h,
+          timeX: time.x, rateCx: rate.x + rate.w / 2, stateRight: state.x + state.w,
+          docScrollW: document.documentElement.scrollWidth
+        };
+      });
+    }
+    function near(a, b, label) { assert.ok(Math.abs(a - b) <= 0.6, label + ': ' + a + ' vs ' + b); }
+
+    const LONG = '【冷却】ファンファンへのプレッシャーをかけるな！とても長いタイトルがここに入ります追加のテキストです';
+    const cases = [
+      ['short title, playing', {}],
+      ['long title', { title: LONG }],
+      ['empty title', { title: '' }],
+      ['time digits grow', { currentTime: 600, duration: 2675 }],
+      ['time hours', { currentTime: 3723, duration: 36000 }],
+      ['rate 1.25', { playbackRate: 1.25 }],
+      ['rate 0.5', { playbackRate: 0.5 }],
+      ['paused', { playing: false }],
+      ['buffering', { buffering: true }],
+      ['ad skippable', { adPlaying: true, adSkippable: true }],
+      ['selecting short', { navActive: true, navTitle: 'Video 2' }],
+      ['selecting long', { navActive: true, navTitle: LONG }],
+      ['pre-playback service', { title: 'Netflix', site: 'generic', serviceId: 'netflix', hasVideo: false, playing: false, currentTime: 0, duration: 0 }],
+      ['no video, no service', { title: 'Plain', site: 'generic', serviceId: null, hasVideo: false, playing: false, currentTime: 0, duration: 0 }]
+    ];
+    let base = null;
+    for (const [label, overrides] of cases) {
+      await pushState(page, overrides);
+      const m = await measure();
+      if (!base) { base = m; continue; }
+      near(m.lcd.x, base.lcd.x, label + ' lcd.x');
+      near(m.lcd.y, base.lcd.y, label + ' lcd.y');
+      near(m.lcd.w, base.lcd.w, label + ' lcd.w');
+      near(m.lcd.h, base.lcd.h, label + ' lcd.h');
+      near(m.metaH, base.metaH, label + ' meta height');
+      near(m.titleH, base.titleH, label + ' title height');
+      near(m.timeX, base.timeX, label + ' time left edge');
+      near(m.rateCx, base.rateCx, label + ' rate center');
+      near(m.stateRight, base.stateRight, label + ' state right edge');
+      assert.strictEqual(m.docScrollW, 390, label + ': page must not gain horizontal scroll');
+    }
+    /* The long selecting state is cut with an ellipsis on one line,
+       not wrapped: the state text still starts with 選択中 and the
+       title element stays exactly one line tall. */
+    await pushState(page, { navActive: true, navTitle: LONG });
+    const sel = await page.evaluate(() => {
+      const title = document.getElementById('nowTitle');
+      return {
+        state: document.getElementById('lcdState').textContent,
+        titleH: title.getBoundingClientRect().height,
+        lineH: parseFloat(getComputedStyle(title).lineHeight)
+      };
+    });
+    assert.ok(sel.state.indexOf('選択中: ') === 0, 'state: ' + sel.state);
+    assert.ok(sel.titleH <= sel.lineH + 0.6, 'title must be one line: ' + sel.titleH + ' vs lh ' + sel.lineH);
     await page.close();
   });
 

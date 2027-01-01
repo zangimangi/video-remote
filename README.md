@@ -1,4 +1,4 @@
-# Video Remote v0.5.6
+# Video Remote v0.5.7
 
 MacのChromeでモニター再生中の動画を、スマホから遠隔操作するリモコン。
 仕様の正本は `~/workspace/video-remote/SPEC.md`。
@@ -43,6 +43,10 @@ MacのChromeでモニター再生中の動画を、スマホから遠隔操作�
 node --test tests/logic.test.js tests/popup.test.js tests/background.test.js tests/content.mock.test.js tests/remote.mock.test.js
 ```
 （content.mock.test.js / remote.mock.test.js は playwright-core がある環境でのみ実Chromiumで実行され、無ければスキップ）
+
+## v0.5.7 の変更点
+
+- **上部タイトル表示（LCD）を固定化**: ユーザー指示「上部タイトル表示部分は1行固定で幅変動させないこと」への対応。実ブラウザ実測で、タイトル行自体は従来から1行・高さ一定だった一方、下段（時刻・速度・状態）が変動源だったことを特定した。状態文言が長いと flex の子要素が折り返して LCD の高さが最大 +34px 増え（「選択中: <長いタイトル>」時）、桁数や文言の長さで3要素の横位置もずれていた。修正は CSS のみで、LCD に固定寸法（幅100%・高さ59px）を与え、タイトルは高さ固定の1行（nowrap＋末尾省略）、下段は「時刻=左端／速度=中央／状態=右端」のグリッド＋各要素 nowrap・省略に変更した。14状態を実ブラウザで切り替えて LCD の bounding box と各要素の固定位置が全状態で同一であることを実測し、回帰テストを追加した
 
 ## v0.5.6 の変更点
 

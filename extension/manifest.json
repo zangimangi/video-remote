@@ -32,7 +32,7 @@
   "scripting",
   "debugger"
  ],
- "version": "0.5.6",
+ "version": "0.5.7",
  "web_accessible_resources": [
   {
    "matches": [

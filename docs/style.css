@@ -1,4 +1,4 @@
-/* Video Remote - realistic remote control styling v0.5.6
+/* Video Remote - realistic remote control styling v0.5.7
    Layout rules (UI review v0.5.0):
    - one screen, no scrolling on the remote view; frequent controls in
      the lower thumb half, destructive actions (disconnect) at the top
@@ -106,19 +106,41 @@ input{font-size:16px} /* keep >=16px: prevents iOS focus zoom */
 .text-btn:active{box-shadow:inset 0 2px 6px rgba(0,0,0,.6)}
 .conn-state{display:flex;align-items:center;gap:7px;font-size:12px;color:#d3d6de}
 
-/* LCD: the only place for state. Monochrome glow, title on one line. */
+/* LCD: the only place for state. Monochrome glow, title on one line.
+   Fixed geometry (v0.5.7): the box NEVER changes size or lets its
+   columns drift, whatever the content. Before this the meta row was
+   a space-between flex whose children could wrap: a long state
+   text ("選択中: <long title>", the pre-playback service label)
+   wrapped to 2-3 lines and grew the LCD by up to +34px, and the
+   time/rate/state widths (digit count, "1x" vs "1.25x", state
+   wording) pushed each other's positions around. Now the LCD has
+   an explicit height, the title a fixed one-line height, and the
+   meta row is a 1fr/auto/1fr grid: time anchored to the left edge,
+   rate to the center, state to the right edge, each nowrap +
+   ellipsis inside its own column. */
 .lcd{
   background:linear-gradient(180deg,#191b1f,#22242a);border:1px solid #3c404a;border-radius:12px;
   padding:9px 13px 8px;box-shadow:inset 0 2px 10px rgba(0,0,0,.85);
-  color:#e8eae6;font-family:ui-monospace,Menlo,monospace;
+  color:#e8eae6;font-family:ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;
+  width:100%;height:59px;flex:none;
 }
 .lcd-title{
-  font-size:14px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:14px;line-height:20px;height:20px;width:100%;min-width:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 @keyframes vr-lcd-fade{0%{opacity:.15}100%{opacity:1}}
 .lcd-title.fade,.lcd-meta.fade{animation:vr-lcd-fade 120ms ease-out}
-.lcd-meta{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:#a9aca8;margin-top:3px}
-.lcd-meta #lcdState{color:#e8eae6}
+.lcd-meta{
+  display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;
+  gap:8px;font-size:12px;line-height:17px;height:17px;margin-top:3px;color:#a9aca8;
+}
+.lcd-meta>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:100%}
+.lcd-meta #lcdTime{justify-self:start}
+.lcd-meta #lcdRate{justify-self:center}
+/* width:100% pins the box to its column (justify-self:end alone
+   would size it to the content and let a long state text overflow
+   across the whole row); the text stays right-aligned inside. */
+.lcd-meta #lcdState{justify-self:end;width:100%;text-align:right;color:#e8eae6}
 
 /* channels (v0.5.3): one row of icon-only buttons (tab favicons).
    No scrolling and no wrapping: buttons that do not fit are clipped
